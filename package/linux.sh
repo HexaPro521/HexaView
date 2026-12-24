@@ -25,7 +25,7 @@ Architecture: $arch
 Maintainer: HexaView <noreply@github.com>
 Installed-Size: $(du -sk "$root/deb/usr" | cut -f1)
 Depends: libc6 (>= 2.35), libasound2 | libasound2t64, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libgl1, libegl1
-Recommends: ffmpeg, libarchive-tools, xdg-desktop-portal, xdg-utils
+Recommends: ffmpeg, libarchive-tools, pipewire-alsa | libasound2-plugins, xdg-desktop-portal, xdg-utils
 Section: utils
 Priority: optional
 Description: One viewer for every kind of file

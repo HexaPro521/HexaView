@@ -148,7 +148,7 @@ fn text_find_and_hex() {
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(h.state().find.is_none());
-    h.key_press_modifiers(Modifiers::COMMAND, Key::H);
+    h.key_press_modifiers(if cfg!(target_os = "macos") { Modifiers::COMMAND | Modifiers::SHIFT } else { Modifiers::COMMAND }, Key::H);
     h.step();
     wait(&mut h, |a| !a.is_loading());
     assert!(matches!(ok(&h), Show::Hex(_)));

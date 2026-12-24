@@ -82,6 +82,8 @@ fn shell(verb: PCWSTR, file: &HSTRING, args: &HSTRING) -> bool {
 pub fn open_default(path: &Path) -> bool { !is_runnable(path) && shell(w!("open"), &HSTRING::from(path), &HSTRING::new()) }
 pub fn reveal(path: &Path) -> bool { shell(w!("open"), &HSTRING::from("explorer.exe"), &HSTRING::from(format!("/select,\"{}\"", path.display()))) }
 
+pub fn data_dir() -> Option<std::path::PathBuf> { std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("HexaView")) }
+
 const APP_KEY: &str = "Software\\Classes\\Applications\\hexaview.exe";
 
 /// Adds HexaView to the "Open with" list of the current user. Defaults are left alone.

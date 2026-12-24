@@ -1,7 +1,7 @@
 //! The window: toolbar, file list, details panel, and loading of files.
 use crate::doc::{self, FileItem, Kind, Mode};
 use crate::views::{Act, Env, Show, Thumbs, View, glyph, icon, tool};
-use crate::{theme, win};
+use crate::{sys, theme};
 use eframe::egui::{self, FontFamily, FontId, Key, KeyboardShortcut, Modifiers, RichText, Sense, Ui, ViewportCommand, vec2};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,6 @@ use std::sync::mpsc;
 #[serde(default)]
 pub struct Settings { pub dark: bool, pub wrap: bool, pub sidebar: bool, pub details: bool, pub autoplay: bool, pub volume: f64, pub recent: Vec<PathBuf> }
 impl Default for Settings { fn default() -> Self { Self { dark: true, wrap: true, sidebar: true, details: false, autoplay: true, volume: 0.7, recent: vec![] } } }
-pub fn default_data_dir() -> Option<PathBuf> { std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("HexaView")) }
 
 struct Loading { path: PathBuf, mode: Mode, since: f64, back: bool, rx: mpsc::Receiver<Result<View, String>> }
 enum Job { Extracted(Result<PathBuf, String>), Unpacked(Result<PathBuf, String>), Hash(PathBuf, Result<String, String>) }
@@ -46,13 +45,14 @@ pub struct App {
 
 pub fn options() -> eframe::NativeOptions {
     let icon = egui::IconData { rgba: crate::icon::rgba(64), width: 64, height: 64 };
-    eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("HexaView").with_inner_size(vec2(1280.0, 820.0)).with_min_inner_size(vec2(640.0, 420.0)).with_icon(icon).with_drag_and_drop(true), ..Default::default() }
+    eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("HexaView").with_app_id("hexaview").with_inner_size(vec2(1280.0, 820.0)).with_min_inner_size(vec2(640.0, 420.0)).with_icon(icon).with_drag_and_drop(true), ..Default::default() }
 }
 
 const fn key(m: Modifiers, k: Key) -> KeyboardShortcut { KeyboardShortcut::new(m, k) }
 const OPEN: KeyboardShortcut = key(Modifiers::COMMAND, Key::O);
 const FIND: KeyboardShortcut = key(Modifiers::COMMAND, Key::F);
-const HEX: KeyboardShortcut = key(Modifiers::COMMAND, Key::H);
+// On a Mac, Cmd+H hides the app.
+const HEX: KeyboardShortcut = key(if cfg!(target_os = "macos") { Modifiers::COMMAND.plus(Modifiers::SHIFT) } else { Modifiers::COMMAND }, Key::H);
 const NEXT: KeyboardShortcut = key(Modifiers::COMMAND, Key::ArrowRight);
 const PREV: KeyboardShortcut = key(Modifiers::COMMAND, Key::ArrowLeft);
 const BACK: KeyboardShortcut = key(Modifiers::ALT, Key::ArrowLeft);
@@ -169,7 +169,7 @@ impl App {
                 if let Some(v) = &mut self.view && v.kind != Kind::Folder {
                     ui.separator();
                     let mut want = None;
-                    if ui.selectable_label(self.mode == Mode::Hex, "Hex").on_hover_text("Raw bytes (Ctrl+H)").clicked() { want = Some(Mode::Hex) }
+                    if ui.selectable_label(self.mode == Mode::Hex, "Hex").on_hover_text(theme::keys("Raw bytes (Ctrl+H)")).clicked() { want = Some(Mode::Hex) }
                     if let (Show::Rich(r), Mode::Auto) = (&mut v.show, self.mode) && r.source.is_some() {
                         if ui.selectable_label(r.show_source, "Source").clicked() { r.show_source = true }
                         if ui.selectable_label(!r.show_source, "View").clicked() { r.show_source = false }
@@ -191,9 +191,9 @@ impl App {
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(210.0);
             if let Some(p) = self.view.as_ref().map(|v| v.path.clone()) {
-                if ui.button("Show in Explorer").clicked() { win::reveal(&p); }
-                let safe = !win::is_runnable(&p);
-                if ui.add_enabled(safe, egui::Button::new("Open in default app")).on_disabled_hover_text("This file would run, so HexaView does not open it").clicked() && !win::open_default(&p) { self.say(&ctx, "Windows has no app for this file") }
+                if ui.button(if cfg!(windows) { "Show in Explorer" } else if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" }).clicked() { sys::reveal(&p); }
+                let safe = !sys::is_runnable(&p);
+                if ui.add_enabled(safe, egui::Button::new("Open in default app")).on_disabled_hover_text("This file would run, so HexaView does not open it").clicked() && !sys::open_default(&p) { self.say(&ctx, "No app is set up for this file") }
                 if ui.button("Copy path").clicked() { ui.copy_text(p.display().to_string()) }
                 if let Some(Show::Text(t)) = self.view.as_ref().map(|v| &v.show) && ui.button("Copy all text").clicked() { ui.copy_text(t.text.to_string()) }
                 ui.separator();
@@ -201,12 +201,15 @@ impl App {
             ui.checkbox(&mut self.set.wrap, "Wrap long lines");
             if ui.checkbox(&mut self.set.dark, "Dark theme").changed() { theme::apply(&ctx, self.set.dark); let m = self.mode; if matches!(self.view.as_ref().map(|v| &v.show), Some(Show::Text(_) | Show::Rich(_))) { self.set_mode(&ctx, m) } }
             ui.separator();
-            if ui.button("Add to \"Open with\" in Explorer").on_hover_text("Lists HexaView for the file types it knows. Your default apps stay as they are.").clicked() {
-                let r = std::env::current_exe().map_err(|e| e.to_string()).and_then(|e| win::register(&e, &doc::extensions()));
+            // On a Mac, the app bundle itself lists the file types.
+            if cfg!(not(target_os = "macos")) {
+            if ui.button(if cfg!(windows) { "Add to \"Open with\" in Explorer" } else { "Add to app menu and \"Open with\"" }).on_hover_text("Lists HexaView for the file types it knows. Your default apps stay as they are.").clicked() {
+                let r = std::env::current_exe().map_err(|e| e.to_string()).and_then(|e| sys::register(&e, &doc::extensions()));
                 self.say(&ctx, match r { Ok(()) => "HexaView is now listed under \"Open with\"".to_string(), Err(e) => format!("Could not register: {e}") })
             }
-            if ui.button("Remove from \"Open with\"").clicked() { let r = win::unregister(); self.say(&ctx, match r { Ok(()) => "Removed from \"Open with\"".to_string(), Err(e) => format!("Nothing to remove: {e}") }) }
+            if ui.button("Remove from \"Open with\"").clicked() { let r = sys::unregister(); self.say(&ctx, match r { Ok(()) => "Removed from \"Open with\"".to_string(), Err(e) => format!("Nothing to remove: {e}") }) }
             ui.separator();
+            }
             if ui.button("Shortcuts (F1)").clicked() { self.help = true }
         });
     }
@@ -394,6 +397,8 @@ impl eframe::App for App {
         self.arrive(&ctx);
         self.finish(&ctx);
         self.keys(&ctx);
+        #[cfg(target_os = "macos")]
+        if let Some(p) = crate::mac::opened(&ctx) { self.open(&ctx, &p) }
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) { self.open(&ctx, &p) }
         let bar = |c: &egui::Context| egui::Frame::new().fill(c.global_style().visuals.panel_fill).inner_margin(egui::Margin::symmetric(8, 0));
         if !self.full {
@@ -446,7 +451,7 @@ impl eframe::App for App {
             let r = egui::Modal::new(egui::Id::unique("help")).show(&ctx, |ui| {
                 ui.heading("Shortcuts");
                 ui.add_space(6.0);
-                egui::Grid::new("keys").num_columns(2).spacing(vec2(24.0, 6.0)).show(ui, |ui| for (k, d) in HELP { ui.label(RichText::new(*k).strong()); ui.label(*d); ui.end_row() });
+                egui::Grid::new("keys").num_columns(2).spacing(vec2(24.0, 6.0)).show(ui, |ui| for (k, d) in HELP { ui.label(RichText::new(theme::keys(k)).strong()); ui.label(*d); ui.end_row() });
                 ui.add_space(8.0);
                 ui.button("Close").clicked()
             });

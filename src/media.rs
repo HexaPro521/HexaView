@@ -79,7 +79,7 @@ impl Grabber {
 
 impl Player {
     pub fn open(path: &Path, ctx: egui::Context, volume: f64) -> Result<Self, String> {
-        crate::win::com();
+        crate::sys::com();
         Self::build(path, ctx, volume).map_err(|e| format!("Windows could not open this file ({})", e.message()))
     }
     fn build(path: &Path, ctx: egui::Context, volume: f64) -> WinResult<Self> {
@@ -137,7 +137,7 @@ impl Drop for Player {
 
 /// Title, artist and so on, as Windows reads them.
 pub fn tags(path: &Path) -> Vec<(String, String)> {
-    crate::win::com();
+    crate::sys::com();
     let run = || -> WinResult<Vec<(String, String)>> {
         let p = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?.Properties()?.GetMusicPropertiesAsync()?.join()?;
         let mut v = vec![];

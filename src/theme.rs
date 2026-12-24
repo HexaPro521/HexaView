@@ -12,6 +12,7 @@ pub fn dim(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_rgb(148, 151, 155) } else { Color32::from_rgb(96, 100, 105) }
 }
 
+#[cfg(windows)]
 pub fn fonts(ctx: &egui::Context) {
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let mut f = FontDefinitions::default();
@@ -34,6 +35,46 @@ pub fn fonts(ctx: &egui::Context) {
     if let Some(b) = icons { f.font_data.insert("icons".into(), std::sync::Arc::new(FontData::from_owned(b))); names.insert(0, "icons".into()) }
     f.families.insert(FontFamily::Name("icons".into()), names);
     ctx.set_fonts(f);
+}
+
+#[cfg(unix)]
+pub fn fonts(ctx: &egui::Context) {
+    let mut f = FontDefinitions::default();
+    let (p, m) = (FontFamily::Proportional, FontFamily::Monospace);
+    // For each line, the first font that exists is used.
+    let first = |list: &[&str]| list.iter().find_map(|n| std::fs::read(n).ok());
+    let mut add = |name: &str, bytes: Option<Vec<u8>>, front: Option<&FontFamily>| {
+        let Some(b) = bytes else { return };
+        f.font_data.insert(name.into(), std::sync::Arc::new(FontData::from_owned(b)));
+        for fam in [&p, &m] { let v = f.families.get_mut(fam).unwrap(); if front == Some(fam) { v.insert(0, name.into()) } else { v.push(name.into()) } }
+    };
+    #[cfg(target_os = "macos")]
+    {
+        add("text", first(&["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]), Some(&p));
+        add("code", first(&["/System/Library/Fonts/Menlo.ttc", "/System/Library/Fonts/Monaco.ttf"]), Some(&m));
+        add("symbols", first(&["/System/Library/Fonts/Apple Symbols.ttf"]), None);
+        add("chinese", first(&["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/STHeiti Light.ttc"]), None);
+        add("korean", first(&["/System/Library/Fonts/AppleSDGothicNeo.ttc"]), None);
+        add("arial", first(&["/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]), None);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        add("text", first(&["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"]), Some(&p));
+        add("symbols", first(&["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"]), None);
+        add("cjk", first(&["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"]), None);
+    }
+    // The "copy" symbol on code blocks, which most systems have no font for.
+    add("pages", Some(include_bytes!("../assets/symbols.ttf").to_vec()), None);
+    egui_phosphor::add_font_bytes_as_family(&mut f, "icons", egui_phosphor::Variant::Regular.font_bytes());
+    // Icons first here; text is never drawn with this family.
+    f.families.insert(FontFamily::Name("icons".into()), vec!["icons".into()]);
+    ctx.set_fonts(f);
+}
+
+/// Writes a shortcut the way the keyboard of this computer has it.
+pub fn keys(s: &str) -> std::borrow::Cow<'_, str> {
+    if !cfg!(target_os = "macos") { return s.into() }
+    s.replace("Ctrl+H", "Cmd+Shift+H").replace("Ctrl", "Cmd").replace("Alt+", "Option+").into()
 }
 
 pub fn apply(ctx: &egui::Context, dark: bool) {

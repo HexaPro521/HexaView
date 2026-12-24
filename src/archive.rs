@@ -1,8 +1,7 @@
 //! Lists and unpacks archives. ZIP and TAR are read here; everything else goes through
-//! the tar.exe that ships with Windows (7z, RAR, CAB, ISO, ZST, XZ, BZ2...).
+//! bsdtar, which ships with Windows and macOS and is a package on Linux (7z, RAR, CAB, ISO, XZ...).
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -54,18 +53,30 @@ fn zip_list(path: &Path) -> Res<Vec<Entry>> {
         Ok(Entry { name: e.name().map_err(err)?.replace('\\', "/"), size: e.size(), dir: e.is_dir(), date, locked: e.encrypted() })
     }).collect()
 }
+#[cfg(unix)]
 fn system_tar() -> Command {
+    // On macOS, "tar" is bsdtar. The locale makes it print names as UTF-8 and dates in English.
+    let mut c = Command::new(if cfg!(target_os = "macos") { "/usr/bin/tar" } else { "bsdtar" });
+    c.env("LC_ALL", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" }).stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
+    c
+}
+#[cfg(windows)]
+fn system_tar() -> Command {
+    use std::os::windows::process::CommandExt;
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let mut c = Command::new(format!("{root}\\System32\\tar.exe"));
     // CREATE_NO_WINDOW
     c.creation_flags(0x0800_0000).stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
     c
 }
+fn no_tar(e: std::io::Error) -> String {
+    if cfg!(target_os = "linux") && e.kind() == std::io::ErrorKind::NotFound { "this archive format needs bsdtar. Install the package \"libarchive-tools\" or \"bsdtar\"".into() } else { err(e) }
+}
 fn system_list(path: &Path) -> Res<Vec<Entry>> {
-    let out = system_tar().arg("-tvf").arg(path).output().map_err(err)?;
+    let out = system_tar().arg("-tvf").arg(path).output().map_err(no_tar)?;
     let (text, _) = crate::doc::decode(&out.stdout);
     let v: Vec<Entry> = text.lines().filter_map(parse_line).collect();
-    if v.is_empty() && !out.status.success() { return Err("Windows cannot read this archive format".into()) }
+    if v.is_empty() && !out.status.success() { return Err("this archive format is not supported".into()) }
     Ok(v)
 }
 fn parse_line(l: &str) -> Option<Entry> {
@@ -77,9 +88,10 @@ fn parse_line(l: &str) -> Option<Entry> {
 /// A path from an archive, reduced to parts that stay inside the target folder.
 fn safe(name: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
-    for c in Path::new(name).components() {
+    // Some archives made on Windows use backslashes.
+    for c in Path::new(&name.replace('\\', "/")).components() {
         match c {
-            Component::Normal(p) if !p.to_string_lossy().contains(':') => out.push(p),
+            Component::Normal(p) if cfg!(unix) || !p.to_string_lossy().contains(':') => out.push(p),
             Component::CurDir => {}
             _ => return None,
         }
@@ -111,7 +123,7 @@ impl Archive {
                 let mut z = zip::ZipArchive::new(BufReader::new(File::open(&self.path).map_err(err)?)).map_err(err)?;
                 match z.by_index(index) {
                     Ok(mut f) => copy(&mut f, &to, e.size)?,
-                    // A compression method only the Windows tool knows.
+                    // A compression method only the system tool knows.
                     Err(_) => self.system_one(e, &to)?,
                 }
             }
@@ -163,7 +175,7 @@ impl Archive {
             },
             Format::Gz => { self.extract_one(0, &dest)?; }
             Format::System => {
-                // tar.exe itself refuses absolute paths and "..".
+                // bsdtar itself refuses absolute paths and "..".
                 let o = system_tar().arg("-xf").arg(&self.path).arg("-C").arg(&dest).output().map_err(err)?;
                 if !o.status.success() { return Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("unpacking failed").to_string()) }
             }
@@ -177,7 +189,8 @@ mod tests {
     use super::*;
     #[test]
     fn hostile_names_are_refused() {
-        for n in ["../x", "a/../../x", "/etc/x", "C:\\x", "C:x", "a:stream", "\\\\srv\\share\\x", ""] { assert_eq!(safe(n), None, "{n}") }
+        for n in ["../x", "a/../../x", "..\\x", "/etc/x", "\\\\srv\\share\\x", ""] { assert_eq!(safe(n), None, "{n}") }
+        if cfg!(windows) { for n in ["C:\\x", "C:x", "a:stream"] { assert_eq!(safe(n), None, "{n}") } }
         assert_eq!(safe("a/./b.txt"), Some(PathBuf::from("a").join("b.txt")));
     }
     #[test]

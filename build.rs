@@ -4,6 +4,7 @@ mod icon;
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") { return }
     let sizes = [16u32, 24, 32, 48, 64, 128];
     let mut head = vec![0u8, 0, 1, 0, sizes.len() as u8, 0];
     let mut body: Vec<u8> = vec![];

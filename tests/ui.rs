@@ -2,7 +2,7 @@
 //! Pictures of each view are left in target/tmp/shots.
 use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
-use hexaview::{app::App, doc::{self, Mode}, views::{Show, View}};
+use hexaview::{app::App, doc::{self, Mode}, theme::keys, views::{Show, View}};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -269,7 +269,7 @@ fn archives() {
     while view(&h).path == z { h.step(); std::thread::sleep(Duration::from_millis(10)); assert!(t.elapsed() < Duration::from_secs(10)) }
     match ok(&h) { Show::Text(t) => assert_eq!(*t.text, "hello from the archive"), _ => panic!() }
     let temp = view(&h).path.clone();
-    h.get_by_label("Back (Alt+Left)").click();
+    h.get_by_label(&keys("Back (Alt+Left)")).click();
     h.step();
     wait(&mut h, |a| !a.is_loading());
     assert_eq!(view(&h).path, z);
@@ -278,8 +278,8 @@ fn archives() {
     let out = hexaview::archive::open(&z).unwrap().extract_all(&d).unwrap();
     assert!(out.ends_with("a") && out.join("docs/note [1].txt").exists() && !d.join("evil.txt").exists());
     assert!(hexaview::archive::open(&z).unwrap().extract_all(&d).unwrap().ends_with("a (2)"));
-    // Formats handled by the tar.exe in Windows, and TAR itself.
-    let tar = format!("{}\\System32\\tar.exe", std::env::var("SystemRoot").unwrap());
+    // Formats handled by the system's bsdtar, and TAR itself.
+    let tar = if cfg!(windows) { format!("{}\\System32\\tar.exe", std::env::var("SystemRoot").unwrap()) } else if cfg!(target_os = "macos") { "/usr/bin/tar".into() } else { "bsdtar".into() };
     for name in ["b.7z", "b.tar.gz", "b.tar", "b.tar.xz"] {
         assert!(Command::new(&tar).args(["-a", "-cf", name, "-C", "a", "docs", "pic.png"]).current_dir(&d).status().unwrap().success());
         let a = hexaview::archive::open(&d.join(name)).unwrap();
@@ -295,7 +295,7 @@ fn pdf_pages() {
     let p = put(&d, "a.pdf", pdf(30));
     // Opened on a thread that ends, as the application does.
     let q = p.clone();
-    let Ok(doc) = std::thread::spawn(move || hexaview::win::pdf::open(&q, "")).join().unwrap() else { panic!("cannot open") };
+    let Ok(doc) = std::thread::spawn(move || hexaview::sys::pdf::open(&q, "")).join().unwrap() else { panic!("cannot open") };
     let page = doc.render(0, 595).unwrap();
     assert_eq!(page.dimensions(), (595, 842));
     let c = page.get_pixel(150, 400).0;
@@ -309,7 +309,7 @@ fn pdf_pages() {
     h.key_press(Key::End);
     h.run_steps(3);
     assert!(view(&h).status().starts_with("Page 30 of 30"), "{}", view(&h).status());
-    h.get_by_label("Zoom out (Ctrl -)").click();
+    h.get_by_label(&keys("Zoom out (Ctrl -)")).click();
     h.run_steps(3);
     assert!(view(&h).status().contains("83%") && view(&h).status().starts_with("Page 30"), "{}", view(&h).status());
     settle(&mut h);
@@ -341,18 +341,50 @@ fn sound_and_video() {
     let c = i.get_pixel(i.width() / 2, i.height() / 3).0;
     assert!(c[..3].iter().any(|v| *v > 60), "{c:?}");
 }
+/// The player for Linux and macOS: sound and picture together, seek, speed, end, repeat.
+#[test]
+#[cfg(unix)]
+fn playback() {
+    let v = dir("playback").join("v.mkv");
+    // The picture turns from red to blue after two seconds.
+    let made = Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "color=red:size=320x180:rate=25:duration=2,format=yuv420p[a];color=blue:size=320x180:rate=25:duration=2,format=yuv420p[b];[a][b]concat", "-f", "lavfi", "-i", "sine=duration=4", "-shortest"]).arg(&v).status();
+    if !made.is_ok_and(|s| s.success()) { assert!(std::env::var_os("CI").is_none(), "ffmpeg is needed here"); eprintln!("ffmpeg not available: not tested"); return }
+    let p = hexaview::media::Player::open(&v, Default::default(), 0.0).unwrap();
+    assert!((p.duration() - 4.0).abs() < 0.15 && p.video_size() == (320, 180) && !p.playing());
+    let until = |what: &str, f: &mut dyn FnMut() -> bool| { let t = Instant::now(); while !f() { assert!(t.elapsed() < Duration::from_secs(10), "{what}: at {}, {:?}", p.position(), p.error()); std::thread::sleep(Duration::from_millis(5)) } };
+    let color = |i: usize| { let mut c = None; until("frame", &mut || { c = p.take_frame(); c.is_some() }); c.unwrap()[(160, 90)].to_array()[i] };
+    assert!(color(0) > 200);
+    assert_eq!(p.position(), 0.0);
+    p.seek(3.0);
+    assert!(color(2) > 200, "still the old picture after a seek");
+    p.seek(1.0);
+    p.toggle();
+    let t = Instant::now();
+    until("play", &mut || { p.take_frame(); p.position() > 2.0 });
+    assert!(t.elapsed().as_secs_f64() > 0.8, "too fast: {:?}", t.elapsed());
+    p.set_rate(2.0);
+    let (t, from) = (Instant::now(), p.position());
+    until("end", &mut || { p.take_frame(); !p.playing() });
+    assert!((p.position() - p.duration()).abs() < 0.01 && t.elapsed().as_secs_f64() < (4.0 - from) * 0.85, "{:?}", t.elapsed());
+    p.set_loop(true);
+    p.seek(3.8);
+    p.toggle();
+    until("repeat", &mut || { p.take_frame(); p.position() < 1.0 && p.position() > 0.1 });
+    assert!(p.playing() && p.error().is_none());
+}
 #[test]
 fn fonts_programs_models() {
     let d = dir("other");
-    let win = std::env::var("SystemRoot").unwrap();
-    let f = d.join("georgia.ttf");
-    std::fs::copy(format!("{win}\\Fonts\\georgia.ttf"), &f).unwrap();
+    let win = std::env::var("SystemRoot").unwrap_or_default();
+    let (font, family) = if cfg!(windows) { (format!("{win}\\Fonts\\georgia.ttf"), "Georgia") } else if cfg!(target_os = "macos") { ("/System/Library/Fonts/Supplemental/Georgia.ttf".into(), "Georgia") } else { ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(), "DejaVu Sans") };
+    let f = d.join("sample.ttf");
+    std::fs::copy(font, &f).unwrap();
     let mut h = app(Some(f));
-    assert_eq!(detail(&h, "Family"), "Georgia");
+    assert_eq!(detail(&h, "Family"), family);
     shot(&mut h, "font");
-    open(&mut h, Path::new(&format!("{win}\\System32\\notepad.exe")));
+    open(&mut h, Path::new(&if cfg!(windows) { format!("{win}\\System32\\notepad.exe") } else { "/bin/ls".into() }));
     assert!(matches!(ok(&h), Show::Program(..)));
-    assert!(detail(&h, "Processor").contains("64"));
+    assert!(detail(&h, "Processor").contains("64") && detail(&h, "Type") == "Program");
     shot(&mut h, "program");
     let cube = "v 0 0 0\nv 2 0 0\nv 2 2 0\nv 0 2 0\nv 0 0 2\nv 2 0 2\nv 2 2 2\nv 0 2 2\nf 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
     open(&mut h, &put(&d, "cube.obj", cube));
@@ -392,7 +424,7 @@ fn folders_and_navigation() {
 fn locked_pdf() {
     let d = dir("locked");
     let p = put(&d, "check.pdf", include_bytes!("fixtures/locked.pdf"));
-    let open = |w: &str| match hexaview::win::pdf::open(&p, w) { Ok(d) => format!("{} page", d.sizes.len()), Err(hexaview::win::pdf::OpenError::Password) => "locked".into(), Err(hexaview::win::pdf::OpenError::Other(e)) => e };
+    let open = |w: &str| match hexaview::sys::pdf::open(&p, w) { Ok(d) => format!("{} page", d.sizes.len()), Err(hexaview::sys::pdf::OpenError::Password) => "locked".into(), Err(hexaview::sys::pdf::OpenError::Other(e)) => e };
     assert_eq!([open(""), open("wrong"), open("hexa")], ["locked", "locked", "1 page"]);
     let mut h = app(Some(put(&d, "locked.pdf", include_bytes!("fixtures/locked.pdf"))));
     assert!(matches!(ok(&h), Show::Locked(_)));
@@ -431,10 +463,25 @@ fn rar_archive() {
     assert_eq!((a.entries.len(), a.entries[0].size), (1, 15), "{:?}", a.entries);
     assert_eq!(std::fs::read(a.extract_one(0, &d.join("out")).unwrap()).unwrap(), data);
 }
+/// The Linux and macOS formats, on every system. Built by hand: headers and nothing else.
+#[test]
+fn foreign_programs() {
+    let d = dir("foreign");
+    let mut elf = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0\x01\0\0\0".to_vec();
+    elf.extend(0x401000u64.to_le_bytes());
+    elf.extend([0; 20]);
+    elf.extend([64, 0, 56, 0, 0, 0, 64, 0, 0, 0, 0, 0]);
+    let h = app(Some(put(&d, "prog", elf)));
+    assert!(matches!(ok(&h), Show::Program(..)));
+    assert_eq!((detail(&h, "Processor"), detail(&h, "Type"), detail(&h, "Entry point")), ("x64 (64-bit)".into(), "Program".into(), "0x401000".into()));
+    let mach: Vec<u8> = [0xfeedfacfu32, 0x0100000c, 0, 6, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let h = app(Some(put(&d, "lib", mach)));
+    assert_eq!((detail(&h, "Processor"), detail(&h, "Type")), ("ARM64".into(), "Library".into()));
+}
 /// These need codecs that are optional in Windows, so they only run on request.
 #[test]
 #[ignore]
-fn windows_codecs() {
+fn system_codecs() {
     let d = dir("codecs");
     for (name, args) in [("a.avif", &["-c:v", "libaom-av1", "-still-picture", "1", "-pix_fmt", "yuv420p"][..]), ("a.jxl", &["-c:v", "libjxl"][..])] {
         let p = d.join(name);
@@ -445,16 +492,33 @@ fn windows_codecs() {
         }
     }
 }
+/// Uses a folder of its own instead of the one of the current user.
+#[test]
+#[cfg(target_os = "linux")]
+fn open_with_entry() {
+    let d = dir("menu");
+    // Safety: no other test reads or writes this variable.
+    unsafe { std::env::set_var("XDG_DATA_HOME", &d) }
+    hexaview::sys::register(Path::new("/opt/some folder/hexaview"), &[]).unwrap();
+    let f = d.join("applications/hexaview.desktop");
+    let s = std::fs::read_to_string(&f).unwrap();
+    assert!(s.contains("Exec=\"/opt/some folder/hexaview\" %f") && s.contains("application/pdf;"));
+    if let Ok(o) = Command::new("desktop-file-validate").arg(&f).output() { assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout)) }
+    assert!(d.join("icons/hicolor/128x128/apps/hexaview.png").exists());
+    hexaview::sys::unregister().unwrap();
+    assert!(!f.exists());
+}
 /// Adds and removes the "Open with" entry of the current user.
 #[test]
 #[ignore]
+#[cfg(windows)]
 fn open_with_entry() {
     let key = r"HKCU\Software\Classes\Applications\hexaview.exe";
     let query = || { let o = Command::new("reg").args(["query", key, "/s"]).output().unwrap(); (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string()) };
     assert!(!query().0, "already registered: not touching it");
-    hexaview::win::register(Path::new(r"C:\Some Folder\hexaview.exe"), &doc::extensions()).unwrap();
+    hexaview::sys::register(Path::new(r"C:\Some Folder\hexaview.exe"), &doc::extensions()).unwrap();
     let (there, text) = query();
-    hexaview::win::unregister().unwrap();
+    hexaview::sys::unregister().unwrap();
     assert!(there && text.contains("\"C:\\Some Folder\\hexaview.exe\" \"%1\"") && text.contains(".pdf") && text.contains(".png"), "{text}");
     assert!(!query().0);
 }

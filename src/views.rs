@@ -1,7 +1,7 @@
 //! One view per kind of content.
 use crate::doc::{self, Body, Doc, Kind, Table};
 use crate::text::{HexView, TextView};
-use crate::{app::Settings, archive::Archive, media::Player, mesh, theme, win};
+use crate::{app::Settings, archive::Archive, media::Player, mesh, sys, theme};
 use eframe::egui::{self, Color32, ColorImage, FontFamily, FontId, Key, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
 use image::RgbaImage;
 use std::collections::HashMap;
@@ -11,15 +11,23 @@ pub enum Act { Open(std::path::PathBuf), Extract(usize), ExtractAll, Unlock(Stri
 pub struct Env<'a> { pub find: &'a str, pub step: i32, pub set: &'a mut Settings, pub acts: Vec<Act>, pub thumbs: &'a mut Thumbs }
 
 pub mod icon {
-    pub const MENU: &str = "\u{E700}"; pub const BACK: &str = "\u{E72B}"; pub const OPEN: &str = "\u{E8E5}"; pub const FOLDER: &str = "\u{E8B7}"; pub const SEARCH: &str = "\u{E721}"; pub const INFO: &str = "\u{E946}"; pub const MORE: &str = "\u{E712}"; pub const PLAY: &str = "\u{E768}"; pub const PAUSE: &str = "\u{E769}"; pub const VOLUME: &str = "\u{E767}"; pub const MUTE: &str = "\u{E74F}"; pub const FULL: &str = "\u{E740}"; pub const ROTATE: &str = "\u{E7AD}"; pub const PLUS: &str = "\u{E8A3}"; pub const MINUS: &str = "\u{E71F}"; pub const COPY: &str = "\u{E8C8}"; pub const SAVE: &str = "\u{E74E}"; pub const LEFT: &str = "\u{E76B}"; pub const RIGHT: &str = "\u{E76C}"; pub const UP: &str = "\u{E74A}"; pub const PREV: &str = "\u{E70E}"; pub const NEXT: &str = "\u{E70D}"; pub const LOOP: &str = "\u{E8EE}"; pub const CLOSE: &str = "\u{E711}"; pub const LOCK: &str = "\u{E72E}";
+    /// Segoe icons, part of Windows.
+    #[cfg(windows)]
+    mod names {
+        pub const MENU: &str = "\u{E700}"; pub const BACK: &str = "\u{E72B}"; pub const OPEN: &str = "\u{E8E5}"; pub const FOLDER: &str = "\u{E8B7}"; pub const SEARCH: &str = "\u{E721}"; pub const INFO: &str = "\u{E946}"; pub const MORE: &str = "\u{E712}"; pub const PLAY: &str = "\u{E768}"; pub const PAUSE: &str = "\u{E769}"; pub const VOLUME: &str = "\u{E767}"; pub const MUTE: &str = "\u{E74F}"; pub const FULL: &str = "\u{E740}"; pub const ROTATE: &str = "\u{E7AD}"; pub const PLUS: &str = "\u{E8A3}"; pub const MINUS: &str = "\u{E71F}"; pub const COPY: &str = "\u{E8C8}"; pub const SAVE: &str = "\u{E74E}"; pub const LEFT: &str = "\u{E76B}"; pub const RIGHT: &str = "\u{E76C}"; pub const UP: &str = "\u{E74A}"; pub const PREV: &str = "\u{E70E}"; pub const NEXT: &str = "\u{E70D}"; pub const LOOP: &str = "\u{E8EE}"; pub const CLOSE: &str = "\u{E711}"; pub const LOCK: &str = "\u{E72E}"; pub const IMAGE: &str = "\u{EB9F}"; pub const VIDEO: &str = "\u{E714}"; pub const AUDIO: &str = "\u{E8D6}"; pub const FONT: &str = "\u{E8D2}"; pub const ARCHIVE: &str = "\u{F012}"; pub const PROGRAM: &str = "\u{E756}"; pub const TABLE: &str = "\u{E80A}"; pub const TEXT: &str = "\u{E8A5}"; pub const MODEL: &str = "\u{F158}"; pub const FILE: &str = "\u{E7C3}";
+    }
+    /// Phosphor icons, built in.
+    #[cfg(unix)]
+    mod names { pub use egui_phosphor::regular::{LIST as MENU, ARROW_LEFT as BACK, FILE_ARROW_UP as OPEN, FOLDER, MAGNIFYING_GLASS as SEARCH, INFO, DOTS_THREE as MORE, PLAY, PAUSE, SPEAKER_HIGH as VOLUME, SPEAKER_X as MUTE, ARROWS_OUT as FULL, ARROW_CLOCKWISE as ROTATE, MAGNIFYING_GLASS_PLUS as PLUS, MAGNIFYING_GLASS_MINUS as MINUS, COPY, FLOPPY_DISK as SAVE, CARET_LEFT as LEFT, CARET_RIGHT as RIGHT, ARROW_UP as UP, CARET_UP as PREV, CARET_DOWN as NEXT, REPEAT as LOOP, X as CLOSE, LOCK, IMAGE, FILM_STRIP as VIDEO, MUSIC_NOTES as AUDIO, TEXT_AA as FONT, FILE_ZIP as ARCHIVE, APP_WINDOW as PROGRAM, TABLE, FILE_TEXT as TEXT, CUBE as MODEL, FILE}; }
+    pub use names::*;
     use crate::doc::Kind;
     pub fn of(k: Kind) -> &'static str {
         use Kind::*;
-        match k { Folder => FOLDER, Image | Svg | Psd => "\u{EB9F}", Video => "\u{E714}", Audio => "\u{E8D6}", Font => "\u{E8D2}", Archive => "\u{F012}", Program => "\u{E756}", Csv | Sheet | Database => "\u{E80A}", Text | Markdown | Html | Document | Pdf => "\u{E8A5}", Model => "\u{F158}", Binary => "\u{E7C3}" }
+        match k { Kind::Folder => FOLDER, Image | Svg | Psd => IMAGE, Video => VIDEO, Audio => AUDIO, Font => FONT, Archive => ARCHIVE, Program => PROGRAM, Csv | Sheet | Database => TABLE, Text | Markdown | Html | Document | Pdf => TEXT, Model => MODEL, Binary => FILE }
     }
 }
 pub fn glyph(s: &str, size: f32) -> RichText { RichText::new(s).font(FontId::new(size, FontFamily::Name("icons".into()))) }
-pub fn tool(ui: &mut Ui, on: bool, i: &str, name: &str) -> egui::Response { ui.add(egui::Button::new(glyph(i, 15.0)).selected(on).frame_when_inactive(on).min_size(vec2(30.0, 28.0))).on_hover_text(name).accessible_name(name) }
+pub fn tool(ui: &mut Ui, on: bool, i: &str, name: &str) -> egui::Response { ui.add(egui::Button::new(glyph(i, 15.0)).selected(on).frame_when_inactive(on).min_size(vec2(30.0, 28.0))).on_hover_text(theme::keys(name)).accessible_name(theme::keys(name)) }
 fn color(img: &RgbaImage) -> ColorImage { ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img) }
 fn fit(size: Vec2, room: Vec2) -> f32 { (room.x / size.x).min(room.y / size.y) }
 fn hint(ui: &Ui, text: &str) { let r = ui.max_rect(); ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), theme::dim(ui)); }
@@ -37,7 +45,7 @@ impl Thumbs {
                 let mut all = vec![first];
                 all.extend(jobs.try_iter());
                 while let Some(p) = all.pop() {
-                    let img = win::shell_image(&p, 192, win::Want::Any).map(|i| color(&i));
+                    let img = sys::shell_image(&p, 192, sys::Want::Any).map(|i| color(&i));
                     if tx.send((p, img)).is_err() { return }
                     ctx.request_repaint();
                     all.extend(jobs.try_iter());
@@ -319,7 +327,7 @@ impl DbView {
 type Rendered = (usize, u32, Result<ColorImage, String>);
 pub struct PdfView { sizes: Vec<[f32; 2]>, ask: mpsc::Sender<(usize, u32)>, got: mpsc::Receiver<Rendered>, waiting: HashMap<usize, u32>, tex: HashMap<usize, (u32, TextureHandle)>, failed: HashMap<usize, String>, zoom: f32, page: usize, goto: Option<usize>, field: String, at: f32 }
 impl PdfView {
-    fn new(pdf: win::pdf::Pdf, ctx: &egui::Context) -> Self {
+    fn new(pdf: sys::pdf::Pdf, ctx: &egui::Context) -> Self {
         let (ask, jobs) = mpsc::channel::<(usize, u32)>();
         let (tx, got) = mpsc::channel();
         let (sizes, ctx) = (pdf.sizes.clone(), ctx.clone());
@@ -445,7 +453,7 @@ impl MediaView {
                     if tool(ui, false, if env.set.volume == 0.0 { icon::MUTE } else { icon::VOLUME }, "Mute").clicked() { env.set.volume = if env.set.volume == 0.0 { 0.7 } else { 0.0 } }
                     ui.spacing_mut().slider_width = 100.0;
                     ui.add(egui::Slider::new(&mut env.set.volume, 0.0..=1.0).show_value(false).trailing_fill(true)).accessible_name("Volume");
-                    egui::ComboBox::from_id_salt("rate").width(64.0).selected_text(format!("{}×", self.rate)).show_ui(ui, |ui| for r in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0] { if ui.selectable_value(&mut self.rate, r, format!("{r}×")).clicked() { p.set_rate(r) } });
+                    egui::ComboBox::from_id_salt("rate").width(64.0).selected_text(format!("{}×", self.rate)).show_ui(ui, |ui| for r in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0] { if ui.selectable_value(&mut self.rate, r, format!("{r}×")).clicked() { p.set_rate(r) } }).response.accessible_name("Speed");
                     ui.checkbox(&mut env.set.autoplay, "Play automatically");
                     if self.video && tool(ui, false, icon::FULL, "Full screen (F11)").clicked() { env.acts.push(Act::Fullscreen) }
                 });

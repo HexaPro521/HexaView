@@ -1,0 +1,63 @@
+# Tests HexaView on Linux and macOS and makes the packages.
+# Starts by hand (Actions > build > Run workflow), for version tags, and for branches named ci/...
+name: build
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: ["ci/**"]
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-22.04 # the oldest one, so that the program runs on older systems too
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev ffmpeg libarchive-tools mesa-vulkan-drivers desktop-file-utils fonts-dejavu-core xvfb imagemagick
+          rustup update stable && rustup default stable
+      - run: cargo test -- --test-threads 4
+      - run: desktop-file-validate package/hexaview.desktop && sh package/linux.sh
+      - name: Install the package and open a file in a real window
+        run: |
+          sudo apt-get install -y ./dist/HexaView-linux-x64.deb
+          xvfb-run -a -s "-screen 0 1400x900x24" sh -c 'hexaview "$PWD/README.md" & sleep 12; import -window root target/tmp/shots/window.png; kill $!'
+          grep README.md ~/.config/hexaview/settings.json
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-shots, path: target/tmp/shots, if-no-files-found: ignore }
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup update stable && rustup default stable
+          brew install ffmpeg
+      - run: cargo test -- --test-threads 3
+      - run: sh package/macos.sh
+      - name: Open a file from Finder in the packaged app
+        run: |
+          hdiutil attach -quiet dist/HexaView-macos.dmg
+          cp -R /Volumes/HexaView/HexaView.app /Applications/
+          open -a /Applications/HexaView.app "$PWD/README.md"
+          sleep 15
+          screencapture -x target/tmp/shots/window.png || true
+          open -a /Applications/HexaView.app "$PWD/Cargo.toml"
+          sleep 5
+          pkill -x hexaview || echo "not running"
+          cat "$HOME/Library/Application Support/HexaView/settings.json"
+          grep -q README.md "$HOME/Library/Application Support/HexaView/settings.json"
+          grep -q Cargo.toml "$HOME/Library/Application Support/HexaView/settings.json"
+      - uses: actions/upload-artifact@v4
+        with: { name: macos, path: dist, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: macos-shots, path: target/tmp/shots, if-no-files-found: ignore }

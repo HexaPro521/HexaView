@@ -1,5 +1,5 @@
 //! Works out what a file is and loads it. Runs on a background thread; no interface code.
-use crate::{archive, mesh, office, win};
+use crate::{archive, mesh, office, sys};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
@@ -15,13 +15,13 @@ impl Kind {
     }
 }
 const IMAGE: &[&str] = &["png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib", "ico", "cur", "tif", "tiff", "tga", "qoi", "hdr", "exr", "dds", "pnm", "pbm", "pgm", "ppm", "ff"];
-/// Pictures left to the codecs in Windows.
+/// Pictures left to the codecs of the system.
 const WIC: &[&str] = &["heic", "heif", "hif", "avif", "jxl", "jxr", "wdp", "hdp", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "dng", "raf", "rw2", "orf", "pef", "srw", "3fr", "erf", "mrw", "x3f"];
 const AUDIO: &[&str] = &["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma", "aif", "aiff", "ac3", "amr", "mka"];
 const VIDEO: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "m2ts", "mts", "3gp", "3g2", "ogv", "asf", "vob"];
 const ARCHIVE: &[&str] = &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "cab", "iso", "jar", "apk", "cbz", "cbr", "cb7", "whl", "nupkg", "vsix", "xpi", "lzh", "msix", "appx"];
 const TEXT: &[&str] = &["txt", "log", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "rs", "py", "js", "ts", "jsx", "tsx", "c", "h", "cpp", "hpp", "cs", "java", "kt", "go", "rb", "php", "swift", "lua", "sh", "bat", "cmd", "ps1", "sql", "css", "scss", "tex", "srt", "vtt", "diff", "patch", "reg", "env", "gitignore", "lock", "csproj", "sln", "gradle", "dockerfile", "cmake", "eml", "rtf"];
-/// Types offered to Windows for the "Open with" list.
+/// Types offered to the system for the "Open with" list.
 pub fn extensions() -> Vec<&'static str> {
     [IMAGE, WIC, AUDIO, VIDEO, ARCHIVE, TEXT, &["svg", "psd", "md", "markdown", "html", "htm", "csv", "tsv", "xlsx", "xlsm", "xlsb", "xls", "ods", "docx", "docm", "pptx", "pptm", "odt", "odp", "epub", "pdf", "ttf", "otf", "ttc", "stl", "obj", "db", "sqlite", "sqlite3", "dll", "bin"]].concat()
 }
@@ -45,7 +45,7 @@ pub fn by_name(p: &Path) -> Kind {
         "docx" | "docm" | "dotx" | "pptx" | "pptm" | "ppsx" | "odt" | "odp" | "epub" => Kind::Document,
         "pdf" => Kind::Pdf,
         "ttf" | "otf" | "ttc" | "otc" => Kind::Font,
-        "exe" | "dll" | "sys" | "scr" | "ocx" | "cpl" | "efi" | "pyd" | "node" => Kind::Program,
+        "exe" | "dll" | "sys" | "scr" | "ocx" | "cpl" | "efi" | "pyd" | "node" | "so" | "dylib" | "o" => Kind::Program,
         "stl" | "obj" => Kind::Model,
         "db" | "sqlite" | "sqlite3" | "db3" => Kind::Database,
         _ if TEXT.contains(&e) => Kind::Text,
@@ -62,6 +62,8 @@ pub fn detect(p: &Path, head: &[u8]) -> Kind {
     if h(b"8BPS") { return Kind::Psd }
     if h(b"\x89PNG") || h(b"\xff\xd8\xff") || h(b"GIF8") || at(0, b"RIFF") && at(8, b"WEBP") { return Kind::Image }
     if h(b"MZ") && head.len() > 64 && !looks_text(head) { return Kind::Program }
+    // Mach-O; the last one is shared with Java classes, which have a larger number next.
+    if h(b"\x7fELF") || h(b"\xcf\xfa\xed\xfe") || h(b"\xce\xfa\xed\xfe") || h(b"\xca\xfe\xba\xbe\0\0\0") && head.get(7).is_some_and(|n| *n < 20) { return Kind::Program }
     if h(b"PK\x03\x04") { return if matches!(named, Kind::Sheet | Kind::Document) { named } else { Kind::Archive } }
     if h(b"7z\xbc\xaf\x27\x1c") || h(b"Rar!") || h(b"\x1f\x8b") && named != Kind::Svg { return Kind::Archive }
     if h(b"\0\x01\0\0\0") || h(b"OTTO") || h(b"ttcf") { return Kind::Font }
@@ -103,8 +105,8 @@ pub struct Frame { pub img: RgbaImage, pub ms: u32 }
 pub struct Table { pub name: String, pub head: Vec<String>, pub rows: Vec<Vec<String>> }
 pub struct Section { pub title: String, pub head: Vec<String>, pub rows: Vec<Vec<String>> }
 pub struct FileItem { pub path: PathBuf, pub name: String, pub kind: Kind, pub size: u64, pub modified: i64 }
-pub struct Bytes(pub Option<memmap2::Mmap>);
-impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { self.0.as_deref().unwrap_or(&[]) } }
+pub enum Bytes { Memory(Vec<u8>), Mapped(memmap2::Mmap) }
+impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { match self { Bytes::Memory(b) => b, Bytes::Mapped(m) => m } } }
 
 pub enum Body {
     Folder(Vec<FileItem>),
@@ -113,7 +115,7 @@ pub enum Body {
     /// Formatted text, plus the plain source if the file has one.
     Rich { md: String, assets: Vec<(String, Vec<u8>)>, source: Option<(Arc<String>, String)> },
     Tables(Vec<Table>),
-    Pdf(win::pdf::Pdf),
+    Pdf(sys::pdf::Pdf),
     PdfLocked,
     Media { video: bool, cover: Option<RgbaImage> },
     Archive(archive::Archive),
@@ -140,7 +142,7 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
 fn io(e: std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "The file no longer exists.".into(),
-        std::io::ErrorKind::PermissionDenied => "Windows denied access to this file.".into(),
+        std::io::ErrorKind::PermissionDenied => "You do not have permission to read this file.".into(),
         _ if e.raw_os_error() == Some(32) => "Another program is using this file.".into(),
         _ => e.to_string(),
     }
@@ -179,8 +181,10 @@ fn hex(p: &Path) -> Result<Body, String> {
     let f = File::open(p).map_err(io)?;
     let n = f.metadata().map_err(io)?.len();
     // Safety: the file is opened for reading only. If another program shortens it while it is
-    // mapped, Windows refuses the change, so the mapping stays valid.
-    Ok(Body::Hex(Bytes(if n == 0 { None } else { Some(unsafe { memmap2::Mmap::map(&f) }.map_err(io)?) })))
+    // mapped, Windows refuses the change, so the mapping stays valid. Linux and macOS do not
+    // refuse, and reading the lost part would end the program. So all but huge files are copied.
+    if n == 0 || cfg!(unix) && n <= 512 << 20 { return Ok(Body::Hex(Bytes::Memory(std::fs::read(p).map_err(io)?))) }
+    Ok(Body::Hex(Bytes::Mapped(unsafe { memmap2::Mmap::map(&f) }.map_err(io)?)))
 }
 fn source(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<String>) -> Result<String, String> {
     let n = std::fs::metadata(p).map_err(io)?.len();
@@ -248,14 +252,14 @@ fn body(p: &Path, kind: Kind, password: &str, info: &mut Vec<(String, String)>, 
             info.push(("Pictures".into(), r.assets.len().to_string()));
             Body::Rich { md: r.md, assets: r.assets, source: None }
         }
-        Kind::Pdf => match win::pdf::open(p, password) {
+        Kind::Pdf => match sys::pdf::open(p, password) {
             Ok(d) => { info.push(("Pages".into(), d.sizes.len().to_string())); if let Some(s) = d.sizes.first() { info.push(("Page size".into(), format!("{:.0} × {:.0} mm", s[0] / 96.0 * 25.4, s[1] / 96.0 * 25.4))) } Body::Pdf(d) }
-            Err(win::pdf::OpenError::Password) => { if !password.is_empty() { *notice = Some("That password is not correct.".into()) } Body::PdfLocked }
-            Err(win::pdf::OpenError::Other(s)) => return Err(s),
+            Err(sys::pdf::OpenError::Password) => { if !password.is_empty() { *notice = Some("That password is not correct.".into()) } Body::PdfLocked }
+            Err(sys::pdf::OpenError::Other(s)) => return Err(s),
         },
         Kind::Audio | Kind::Video => {
             info.extend(crate::media::tags(p));
-            Body::Media { video: kind == Kind::Video, cover: if kind == Kind::Audio { win::shell_image(p, 512, win::Want::Thumbnail) } else { None } }
+            Body::Media { video: kind == Kind::Video, cover: if kind == Kind::Audio { sys::shell_image(p, 512, sys::Want::Thumbnail) } else { None } }
         }
         Kind::Archive => {
             let a = archive::open(p)?;
@@ -303,7 +307,7 @@ fn body(p: &Path, kind: Kind, password: &str, info: &mut Vec<(String, String)>, 
 fn dims(info: &mut Vec<(String, String)>, w: u32, h: u32) { info.push(("Dimensions".into(), format!("{w} × {h} ({:.1} MP)", w as f64 * h as f64 / 1e6))) }
 fn picture(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<String>) -> Result<Vec<Frame>, String> {
     let e = ext(p);
-    if WIC.contains(&e.as_str()) { let img = win::wic_decode(p)?; dims(info, img.width(), img.height()); exif(p, info); return Ok(vec![Frame { img, ms: 0 }]) }
+    if WIC.contains(&e.as_str()) { let img = sys::wic_decode(p)?; dims(info, img.width(), img.height()); exif(p, info); return Ok(vec![Frame { img, ms: 0 }]) }
     let b = read(p)?;
     let r = ImageReader::new(Cursor::new(&b)).with_guessed_format().map_err(io)?;
     let format = r.format().or(ImageFormat::from_extension(&e));
@@ -321,7 +325,7 @@ fn picture(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<Strin
             i.apply_orientation(o);
             Ok::<_, String>(if matches!(f, ImageFormat::OpenExr | ImageFormat::Hdr) { tone(i) } else { i.into_rgba8() })
         })();
-        frames = vec![Frame { img: match img { Ok(i) => i, Err(why) => { let i = win::wic_decode(p).map_err(|_| why)?; if format.is_some_and(|f| f.reading_enabled()) { *notice = Some("This picture looks damaged. Showing what could be read.".into()) } i } }, ms: 0 }];
+        frames = vec![Frame { img: match img { Ok(i) => i, Err(why) => { let i = sys::wic_decode(p).map_err(|_| why)?; if format.is_some_and(|f| f.reading_enabled()) { *notice = Some("This picture looks damaged. Showing what could be read.".into()) } i } }, ms: 0 }];
     }
     dims(info, frames[0].img.width(), frames[0].img.height());
     if frames.len() > 1 { info.push(("Animation".into(), format!("{} frames, {:.1} s", frames.len(), frames.iter().map(|f| f.ms).sum::<u32>() as f64 / 1e3))) }
@@ -518,6 +522,7 @@ pub fn db_page(p: &Path, table: &str, offset: usize, limit: usize) -> Result<(Ta
 fn program(p: &Path, info: &mut Vec<(String, String)>) -> Result<Body, String> {
     use goblin::pe::{PE, options::ParseOptions};
     let Body::Hex(b) = hex(p)? else { unreachable!() };
+    if !b.starts_with(b"MZ") { return unix_program(&b, info) }
     let pe = PE::parse(&b).or_else(|_| PE::parse_with_opts(&b, &{ let mut o = ParseOptions::default(); o.parse_attribute_certificates = false; o })).map_err(|e| e.to_string())?;
     let mut add = |k: &str, v: String| if !v.trim().is_empty() { info.push((k.into(), v.trim().into())) };
     if let Some(v) = pe.resource_data.as_ref().and_then(|r| r.version_info.as_ref()) {
@@ -547,7 +552,50 @@ fn program(p: &Path, info: &mut Vec<(String, String)>) -> Result<Body, String> {
             vec![s.name().unwrap_or("?").into(), format!("0x{:x}", s.virtual_address), size(s.virtual_size as u64), size(s.size_of_raw_data as u64), [(1u32 << 30, "read"), (1 << 31, "write"), (1 << 29, "run")].iter().filter(|x| f & x.0 != 0).map(|x| x.1).collect::<Vec<_>>().join(", "), format!("{:.2} / 8", entropy(data))]
         }).collect() },
     ];
-    Ok(Body::Program { icon: win::shell_image(p, 96, win::Want::Icon), sections })
+    Ok(Body::Program { icon: sys::shell_image(p, 96, sys::Want::Icon), sections })
+}
+/// Programs of Linux and macOS.
+fn unix_program(b: &[u8], info: &mut Vec<(String, String)>) -> Result<Body, String> {
+    use goblin::{Object, elf::header as h, mach::{Mach, SingleArch, constants::cputype as c, header as m}};
+    let mut add = |k: &str, v: String| info.push((k.into(), v));
+    let (mut libs, mut imports, mut exports, mut parts) = (vec![], vec![], vec![], vec![]);
+    let hex = |n: u64| format!("0x{n:x}");
+    match Object::parse(b).map_err(|e| e.to_string())? {
+        Object::Elf(e) => {
+            add("Format", "ELF".into());
+            add("Processor", match e.header.e_machine { h::EM_X86_64 => "x64 (64-bit)".into(), h::EM_386 => "x86 (32-bit)".into(), h::EM_AARCH64 => "ARM64".into(), h::EM_ARM => "ARM (32-bit)".into(), h::EM_RISCV => "RISC-V".into(), n => format!("0x{n:04x}") });
+            add("Type", match e.header.e_type { h::ET_DYN if e.interpreter.is_none() => "Library", h::ET_DYN | h::ET_EXEC => "Program", h::ET_REL => "Object file", h::ET_CORE => "Core dump", _ => "Other" }.into());
+            if let Some(i) = e.interpreter { add("Loader", i.into()) }
+            if let Some(n) = e.soname { add("Library name", n.into()) }
+            add("Entry point", hex(e.entry));
+            libs.extend(e.libraries.iter().map(|l| vec![l.to_string()]));
+            for s in e.dynsyms.iter() {
+                let Some(n) = e.dynstrtab.get_at(s.st_name).filter(|n| !n.is_empty()) else { continue };
+                if s.is_import() { imports.push(vec![n.into()]) } else if s.st_shndx != 0 && s.st_bind() != 0 { exports.push(vec![n.into(), hex(s.st_value)]) }
+            }
+            parts.extend(e.section_headers.iter().skip(1).map(|s| vec![e.shdr_strtab.get_at(s.sh_name).unwrap_or("?").into(), hex(s.sh_addr), size(s.sh_size)]));
+        }
+        Object::Mach(x) => {
+            let cpu = |t: u32| match t { c::CPU_TYPE_ARM64 => "ARM64".to_string(), c::CPU_TYPE_X86_64 => "x64 (64-bit)".into(), c::CPU_TYPE_X86 => "x86 (32-bit)".into(), n => format!("0x{n:x}") };
+            add("Format", "Mach-O".into());
+            let o = match x {
+                Mach::Binary(o) => { add("Processor", cpu(o.header.cputype())); o }
+                Mach::Fat(f) => {
+                    add("Processor", f.arches().map_err(|e| e.to_string())?.iter().map(|a| cpu(a.cputype())).collect::<Vec<_>>().join(", "));
+                    match f.get(0).map_err(|e| e.to_string())? { SingleArch::MachO(o) => o, _ => return Err("an archive of object files".into()) }
+                }
+            };
+            add("Type", match o.header.filetype { m::MH_EXECUTE => "Program", m::MH_DYLIB => "Library", m::MH_BUNDLE => "Plug-in", m::MH_OBJECT => "Object file", _ => "Other" }.into());
+            add("Entry point", hex(o.entry));
+            libs.extend(o.libs.iter().filter(|l| **l != "self").map(|l| vec![l.to_string()]));
+            imports.extend(o.imports().unwrap_or_default().iter().map(|i| vec![i.name.to_string()]));
+            exports.extend(o.exports().unwrap_or_default().iter().map(|e| vec![e.name.clone(), hex(e.offset)]));
+            for s in o.segments.sections().flatten().flatten() { parts.push(vec![format!("{},{}", s.0.segname().unwrap_or("?"), s.0.name().unwrap_or("?")), hex(s.0.addr), size(s.0.size)]) }
+        }
+        _ => return Err("not a program".into()),
+    }
+    let table = |title: &str, head: &[&str], rows| Section { title: title.into(), head: head.iter().map(|s| s.to_string()).collect(), rows };
+    Ok(Body::Program { icon: None, sections: vec![table("Libraries", &["Library"], libs), table("Imports", &["Function"], imports), table("Exports", &["Function", "Address"], exports), table("Sections", &["Name", "Address", "Size"], parts)] })
 }
 fn entropy(b: &[u8]) -> f64 {
     let mut n = [0u32; 256];
@@ -557,11 +605,13 @@ fn entropy(b: &[u8]) -> f64 {
 
 // ---------------------------------------------------------------- folders and formatting
 pub fn list(dir: &Path) -> std::io::Result<Vec<FileItem>> {
-    use std::os::windows::fs::MetadataExt;
     let mut v: Vec<FileItem> = std::fs::read_dir(dir)?.flatten().filter_map(|e| {
         let m = e.metadata().ok()?;
         // Hidden or system files
-        if m.file_attributes() & 6 != 0 { return None }
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&m) & 6 != 0 { return None }
+        #[cfg(unix)]
+        if e.file_name().to_string_lossy().starts_with('.') { return None }
         let path = e.path();
         let dir = m.is_dir() || m.file_type().is_symlink() && path.is_dir();
         Some(FileItem { name: e.file_name().to_string_lossy().into(), kind: if dir { Kind::Folder } else { by_name(&path) }, size: m.len(), modified: m.modified().map_or(0, unix), path })
@@ -602,7 +652,7 @@ fn utc(t: i64) -> String {
     format!("{:04}-{m:02}-{d:02} {:02}:{:02}", yoe + era * 400 + (m <= 2) as i64, s / 3600, s / 60 % 60)
 }
 /// Date and time in the time zone of this computer.
-pub fn date(t: i64) -> String { utc(t + win::utc_offset(t)) }
+pub fn date(t: i64) -> String { utc(t + sys::utc_offset(t)) }
 pub fn size(n: u64) -> String {
     if n < 1024 { return format!("{n} B") }
     let (mut v, mut u) = (n as f64 / 1024.0, 0);

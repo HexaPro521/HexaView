@@ -3,7 +3,7 @@
 ; Build it with:  .\build-installer.ps1
 
 #define AppName "HexaView"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 
 [Setup]
 ; A fixed ID, so a newer installer updates the same app instead of adding a second one.

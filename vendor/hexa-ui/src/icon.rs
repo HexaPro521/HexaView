@@ -15,6 +15,11 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
             };
             p < 0.52 && p * 0.577 + q < 0.6 && !gap(0.0, 1.0) && !gap(-0.866, -0.5) && !gap(0.866, -0.5)
         }
+        // The buttons of a game controller.
+        "HexaGames" => {
+            let (x, y) = ((u + 0.24).abs(), q);
+            (x < 0.08 && y < 0.25) || (y < 0.08 && x < 0.25) || (u - 0.22).hypot(v - 0.14) < 0.115 || (u - 0.43).hypot(v + 0.12) < 0.115
+        }
         "HexaGrid" => frame(0.48, 0.42, 0.08) || (p < 0.48 && (v + 0.14).abs() < 0.04) || (q < 0.42 && (u + 0.14).abs() < 0.04) || (p < 0.48 && (v - 0.14).abs() < 0.04),
         // A star with four long points.
         "HexaAI" => p.sqrt() + q.sqrt() < 0.76 || ((u - 0.34).abs().sqrt() + (v + 0.34).abs().sqrt() < 0.42),

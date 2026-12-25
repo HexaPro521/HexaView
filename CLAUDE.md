@@ -1,0 +1,24 @@
+# HexaView
+
+HexaView is a viewer for every kind of file, for Windows, Linux, macOS and the browser, written in Rust with egui/eframe.
+It is one of eleven Hexa apps that look and work alike. `README.md` says what it can do.
+
+## Code
+- `doc.rs`: finds out what a file is and loads it in the background. `views.rs`, `text.rs`: one view per kind.
+- `office.rs`, `archive.rs`, `mesh.rs`, `pdf.rs`, `raw.rs`: formats. `app.rs`: the window.
+- `win.rs`, `unix.rs`, `web.rs` have the same functions for each system, as do `media.rs`, `media_unix.rs`, `media_web.rs`.
+
+## Checks
+- Run `cargo test` before every commit and, after touching `#[cfg]` lines or web code, build the website.
+- `tests/ui.rs` uses the interface off-screen and leaves pictures in `target/tmp/shots`.
+- Website: `build-web.ps1`.
+
+## Rules
+- It never changes the files it opens and never starts programs or scripts. Documents load nothing from the network.
+- Unpacked archive items must stay inside the chosen folder.
+- The look comes from `vendor/hexa-ui`, a copy of the shared `Software\Shared\hexa-ui`. Never edit the copy: change the
+  shared one and run `Software\Shared\sync.ps1`. Without that folder, leave the shared look as it is and say so.
+- For colours use `hexa_ui::Palette` or this app's own theme constants. Dark is the default and greys stay neutral.
+- Releases and the website are made only with `Software\release.ps1`. Raise the version in `Cargo.toml` first.
+- Commit every finished change once its tests pass. Push and publish only when asked.
+- The `target` folder holds only build output.

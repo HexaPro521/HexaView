@@ -1,10 +1,12 @@
 [package]
 name = "hexaview"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "HexaView - one viewer for every kind of file"
 
 [dependencies]
+hexa-ui = { path = "vendor/hexa-ui" }
+bytemuck = "1"
 calamine = "0.40.0"
 eframe = "0.38.1"
 egui_commonmark = { version = "0.27", features = ["better_syntax_highlighting"] }
@@ -14,29 +16,43 @@ flate2 = "1.1.11"
 goblin = "0.10.7"
 image = "0.25"
 kamadak-exif = "0.6.2"
-memmap2 = "0.9"
 pulldown-cmark = "0.13"
 regex = "1"
 resvg = "0.51.0"
-rfd = "0.18"
 roxmltree = "0.21"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"
-syntect = "5.3.0"
 tar = "0.4.47"
 ttf-parser = "0.25.1"
-two-face = "0.5.3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = "0.9"
+rfd = "0.18"
+syntect = "5.3.0"
+two-face = "0.5.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+rusqlite = { version = "0.44", features = ["serialize", "wasm-bindgen"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["all-meta", "flac", "ogg", "wav", "aiff", "isomp4", "mp3"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-default-fancy"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["console", "Document", "Element", "HtmlCanvasElement", "HtmlVideoElement", "MediaError", "Window"] }
+
+[target.'cfg(not(windows))'.dependencies]
+egui-phosphor = "0.15"
+hayro = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Foundation", "Foundation_Collections", "Storage", "Storage_Streams", "Storage_FileProperties", "Data_Pdf", "Media_Core", "Media_Playback", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell_Common", "Win32_System_WinRT_Direct3D11", "Win32_System_Registry", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(unix)'.dependencies]
 cpal = "0.18.2"
-egui-phosphor = "0.15"
-hayro = "0.10"
 libc = "0.2"
 symphonia = { version = "0.6.1", features = ["mp3", "aac", "alac", "isomp4", "aiff"] }
 
@@ -68,3 +84,11 @@ debug = false
 [profile.release]
 lto = "thin"
 strip = true
+
+# The web version, see build-web.ps1.
+[profile.web]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>HexaView</title>
+<meta name="description" content="One viewer for every kind of file, in your browser: pictures, video, music, PDF, Office documents, spreadsheets, code, archives, fonts, 3D models and databases. Files stay on your device.">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="page.css">
+<link rel="modulepreload" href="hexaview.js">
+<link rel="preload" href="hexaview_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+</head>
+<body>
+<canvas id="app"></canvas>
+<div id="note" role="status"><img src="icon.png" alt="" width="72" height="72"><span id="text">Loading HexaView…</span><button id="again" hidden>Start again</button></div>
+<noscript>HexaView needs JavaScript.</noscript>
+<script type="module" src="page.js"></script>
+</body>
+</html>

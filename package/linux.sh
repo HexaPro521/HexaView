@@ -1,17 +1,33 @@
 #!/bin/sh
 # Makes dist/HexaView-linux-x64.deb and dist/HexaView-linux-x64.tar.gz. Run it on Linux, from the project folder.
+# For 32-bit systems: package/linux.sh x86 (Intel, AMD) or package/linux.sh armv7 (such as a Raspberry Pi).
+# That also needs cargo-zigbuild, zig, "rustup target add" for the target below, and SYSROOT:
+# a folder with libasound2-dev for that processor, unpacked with "dpkg-deb -x".
 # Needs: cargo, dpkg-deb, and the package libasound2-dev (alsa-lib-devel on Fedora).
 set -e
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-arch=$(dpkg --print-architecture)
-name=HexaView-linux-$(echo "$arch" | sed 's/amd64/x64/')
-cargo build --release
 out=${CARGO_TARGET_DIR:-target}
+case ${1:-} in
+    "") arch=$(dpkg --print-architecture) name=$(dpkg --print-architecture | sed 's/amd64/x64/') bin=$out/release ;;
+    x86) arch=i386 name=x86 target=i686-unknown-linux-gnu lib=i386-linux-gnu ;;
+    armv7) arch=armhf name=armv7 target=armv7-unknown-linux-gnueabihf lib=arm-linux-gnueabihf ;;
+    *) echo "use: $0 [x86|armv7]" >&2; exit 1 ;;
+esac
+name=HexaView-linux-$name
+if [ -n "${target:-}" ]; then
+    lib=${SYSROOT:?a folder with libasound2-dev for $arch}/usr/lib/$lib
+    # zig builds for glibc 2.35, like the 64-bit version.
+    PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_SYSROOT_DIR=$SYSROOT PKG_CONFIG_LIBDIR=$lib/pkgconfig PKG_CONFIG_PATH= \
+        RUSTFLAGS="-L $lib" cargo zigbuild --release --bin hexaview --target "$target.2.35"
+    bin=$out/$target/release
+else
+    cargo build --release
+fi
 root=$out/package
 rm -rf "$root"
 mkdir -p dist "$root/deb/DEBIAN" "$root/deb/usr/bin" "$root/deb/usr/share/applications" "$root/tar/HexaView"
 
-install -m 755 "$out/release/hexaview" "$root/deb/usr/bin/hexaview"
+install -m 755 "$bin/hexaview" "$root/deb/usr/bin/hexaview"
 install -m 644 package/hexaview.desktop "$root/deb/usr/share/applications/hexaview.desktop"
 for n in 48 128 256; do
     d=$root/deb/usr/share/icons/hicolor/${n}x$n/apps
@@ -34,7 +50,7 @@ Description: One viewer for every kind of file
 END
 dpkg-deb --root-owner-group --build "$root/deb" "dist/$name.deb"
 
-cp "$out/release/hexaview" "$root/tar/HexaView/"
+cp "$bin/hexaview" "$root/tar/HexaView/"
 cat > "$root/tar/HexaView/README.txt" <<END
 HexaView $version for Linux
 

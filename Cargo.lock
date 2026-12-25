@@ -2269,9 +2269,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hexaview"
-version = "0.2.0"
+name = "hexa-ui"
+version = "1.0.0"
 dependencies = [
+ "egui",
+]
+
+[[package]]
+name = "hexaview"
+version = "0.3.0"
+dependencies = [
+ "bytemuck",
  "calamine",
  "cpal",
  "eframe",
@@ -2283,7 +2291,9 @@ dependencies = [
  "flate2",
  "goblin",
  "hayro",
+ "hexa-ui",
  "image",
+ "js-sys",
  "kamadak-exif",
  "libc",
  "memmap2",
@@ -2303,6 +2313,9 @@ dependencies = [
  "tar",
  "ttf-parser",
  "two-face",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows",
  "winresource",
  "zip",
@@ -4810,7 +4823,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]

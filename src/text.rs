@@ -57,9 +57,9 @@ impl TextView {
         for l in text.split_inclusive('\n') { lines.push((at as u32, (at + l.trim_end_matches(['\n', '\r']).len()) as u32)); at += l.len() }
         if lines.is_empty() { lines.push((0, 0)) }
         let colors = Arc::new(OnceLock::new());
-        if text.len() < 3 << 20 {
+        if text.len() < if cfg!(target_arch = "wasm32") { 256 << 10 } else { 3 << 20 } {
             let (t, c, s, x) = (text.clone(), colors.clone(), syntax.to_string(), ctx.clone());
-            std::thread::spawn(move || { let _ = c.set(highlight(&t, &s, dark)); x.request_repaint() });
+            crate::task::spawn(move || { let _ = c.set(highlight(&t, &s, dark)); x.request_repaint() });
         }
         Self { text, lines, rows: vec![], cols: 0, top: 0.0, left: 0.0, widest: 0, colors, found: Default::default(), current: 0 }
     }
@@ -204,7 +204,7 @@ impl HexView {
         let Ok(re) = regex::bytes::RegexBuilder::new(&format!("(?s-u){re}")).case_insensitive(text).unicode(false).build() else { return };
         let (tx, rx) = mpsc::channel();
         let (d, at, ctx) = (self.data.clone(), self.sel.0.min(self.sel.1), ctx.clone());
-        std::thread::spawn(move || {
+        crate::task::spawn(move || {
             let m = |r: Option<regex::bytes::Match>| r.map(|m| (m.start(), m.end() - 1));
             let r = if back { m(re.find_iter(&d[..at.min(d.len())]).last()).or_else(|| m(re.find_iter(&d).last())) } else { m(re.find_at(&d, (at + 1).min(d.len()))).or_else(|| m(re.find(&d))) };
             let _ = tx.send(r);

@@ -1,0 +1,6 @@
+# Builds the C runtime in, so that HexaView starts on a Windows without Microsoft's redistributable.
+# A 32-bit program may use 4 GB of memory instead of 2 on 64-bit Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]
+[target.i686-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static", "-Clink-arg=/LARGEADDRESSAWARE"]

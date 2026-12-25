@@ -1,0 +1,54 @@
+//! What tells the apps apart: name, file type and colours. Uses no other crate, so that the icon
+//! maker can share it.
+
+pub type Rgb = [u8; 3];
+
+#[derive(Debug, PartialEq)]
+pub struct App {
+    pub name: &'static str,
+    /// The extension of the app's own files, without a dot. Empty for apps that have none.
+    pub ext: &'static str,
+    /// Extensions that earlier versions gave the same files. They can still be opened.
+    pub old_ext: &'static [&'static str],
+    /// The gradient, from its light end to its deep end.
+    pub from: Rgb,
+    pub to: Rgb,
+    /// One colour out of the gradient that can be read as text, on dark and on light.
+    pub on_dark: Rgb,
+    pub on_light: Rgb,
+}
+
+const fn c(n: u32) -> Rgb {
+    [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+}
+const fn app(name: &'static str, ext: &'static str, old_ext: &'static [&'static str], [from, to, on_dark, on_light]: [u32; 4]) -> App {
+    App { name, ext, old_ext, from: c(from), to: c(to), on_dark: c(on_dark), on_light: c(on_light) }
+}
+
+pub const GRID: App = app("HexaGrid", "hexagrid", &["hexa"], [0x9BDB2F, 0x15803D, 0x4ADE80, 0x15733A]);
+pub const MUSIC: App = app("HexaMusic", "hexamusic", &["hexa"], [0xF98BC5, 0xBE185D, 0xF472B6, 0xB3165A]);
+pub const NOTES: App = app("HexaNotes", "hexanotes", &[], [0xFAC02E, 0xB45309, 0xFBBF24, 0x8A5300]);
+pub const PHOTO: App = app("HexaPhoto", "hexaphoto", &["hexa"], [0x4CCBF8, 0x0369A1, 0x38BDF8, 0x03619A]);
+pub const SLIDES: App = app("HexaSlides", "hexaslides", &["hexa"], [0xFDA04B, 0xC81E1E, 0xFB8C4B, 0xB32D12]);
+/// Edits plain text, which has its own file types.
+pub const TYPES: App = app("HexaTypes", "", &[], [0x8F9BFF, 0x3B2FC0, 0x9AA5FF, 0x4338CA]);
+pub const VIDEO: App = app("HexaVideo", "hexavideo", &["hexv"], [0xD09BFF, 0x6B21A8, 0xC48BFD, 0x7A22C9]);
+/// Only shows files.
+pub const VIEW: App = app("HexaView", "", &[], [0x35D9C2, 0x0F5F6E, 0x2DD4BF, 0x0C6E66]);
+
+pub const ALL: [&App; 8] = [&GRID, &MUSIC, &NOTES, &PHOTO, &SLIDES, &TYPES, &VIDEO, &VIEW];
+
+impl App {
+    /// Whether an extension names the app's own kind of file, in its current or an earlier form.
+    pub fn is_own(&self, ext: &str) -> bool {
+        !self.ext.is_empty() && (ext.eq_ignore_ascii_case(self.ext) || self.old_ext.iter().any(|o| ext.eq_ignore_ascii_case(o)))
+    }
+}
+
+/// `t` percent of the way from one colour to another.
+pub const fn mix(a: Rgb, b: Rgb, t: u32) -> Rgb {
+    const fn one(a: u8, b: u8, t: u32) -> u8 {
+        ((a as u32 * (100 - t) + b as u32 * t + 50) / 100) as u8
+    }
+    [one(a[0], b[0], t), one(a[1], b[1], t), one(a[2], b[2], t)]
+}

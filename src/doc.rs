@@ -1,7 +1,6 @@
 //! Works out what a file is and loads it. Runs on a background thread; no interface code.
-use crate::{archive, mesh, office, sys};
+use crate::{archive, fs::{self, File}, mesh, office, sys};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
-use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +20,8 @@ const AUDIO: &[&str] = &["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac
 const VIDEO: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "mpg", "mpeg", "m2ts", "mts", "3gp", "3g2", "ogv", "asf", "vob"];
 const ARCHIVE: &[&str] = &["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "cab", "iso", "jar", "apk", "cbz", "cbr", "cb7", "whl", "nupkg", "vsix", "xpi", "lzh", "msix", "appx"];
 const TEXT: &[&str] = &["txt", "log", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "rs", "py", "js", "ts", "jsx", "tsx", "c", "h", "cpp", "hpp", "cs", "java", "kt", "go", "rb", "php", "swift", "lua", "sh", "bat", "cmd", "ps1", "sql", "css", "scss", "tex", "srt", "vtt", "diff", "patch", "reg", "env", "gitignore", "lock", "csproj", "sln", "gradle", "dockerfile", "cmake", "eml", "rtf"];
+/// Pictures that this program cannot decode by itself.
+pub fn needs_system(p: &Path) -> bool { WIC.contains(&ext(p).as_str()) }
 /// Types offered to the system for the "Open with" list.
 pub fn extensions() -> Vec<&'static str> {
     [IMAGE, WIC, AUDIO, VIDEO, ARCHIVE, TEXT, &["svg", "psd", "md", "markdown", "html", "htm", "csv", "tsv", "xlsx", "xlsm", "xlsb", "xls", "ods", "docx", "docm", "pptx", "pptm", "odt", "odp", "epub", "pdf", "ttf", "otf", "ttc", "stl", "obj", "db", "sqlite", "sqlite3", "dll", "bin"]].concat()
@@ -105,8 +106,8 @@ pub struct Frame { pub img: RgbaImage, pub ms: u32 }
 pub struct Table { pub name: String, pub head: Vec<String>, pub rows: Vec<Vec<String>> }
 pub struct Section { pub title: String, pub head: Vec<String>, pub rows: Vec<Vec<String>> }
 pub struct FileItem { pub path: PathBuf, pub name: String, pub kind: Kind, pub size: u64, pub modified: i64 }
-pub enum Bytes { Memory(Vec<u8>), Mapped(memmap2::Mmap) }
-impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { match self { Bytes::Memory(b) => b, Bytes::Mapped(m) => m } } }
+pub enum Bytes { Memory(Vec<u8>), #[cfg(not(target_arch = "wasm32"))] Mapped(memmap2::Mmap) }
+impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { match self { Bytes::Memory(b) => b, #[cfg(not(target_arch = "wasm32"))] Bytes::Mapped(m) => m } } }
 
 pub enum Body {
     Folder(Vec<FileItem>),
@@ -131,13 +132,20 @@ pub struct Doc { pub path: PathBuf, pub kind: Kind, pub body: Body, pub info: Ve
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode { #[default] Auto, Text, Hex }
 
+/// A 32-bit program gets 2 to 4 GB of memory, and ends when it asks for more.
+pub const SMALL: bool = cfg!(all(target_pointer_width = "32", not(target_arch = "wasm32")));
+/// The largest file read whole, and the most pixels of a picture.
+pub const MAX_FILE: u64 = if SMALL { 256 << 20 } else { 1 << 30 };
+const MAX_PIXELS: u64 = if SMALL { 64_000_000 } else { u64::MAX };
+/// Fails if a picture of this size does not fit into memory.
+pub fn fits(w: u32, h: u32) -> Result<(), String> { if w as u64 * h as u64 > MAX_PIXELS { Err(format!("the picture has {} megapixels, and the 32-bit version of HexaView shows up to {}", w as u64 * h as u64 / 1_000_000, MAX_PIXELS / 1_000_000)) } else { Ok(()) } }
 const MAX_TEXT: u64 = 64 << 20;
 pub const MAX_ROWS: usize = 500_000;
 
 fn read(p: &Path) -> Result<Vec<u8>, String> {
-    let n = std::fs::metadata(p).map_err(io)?.len();
-    if n > 1 << 30 { return Err("the file is too large for this view".into()) }
-    std::fs::read(p).map_err(io)
+    let n = fs::metadata(p).map_err(io)?.len();
+    if n > MAX_FILE { return Err("the file is too large for this view".into()) }
+    fs::read(p).map_err(io)
 }
 fn io(e: std::io::Error) -> String {
     match e.kind() {
@@ -149,7 +157,7 @@ fn io(e: std::io::Error) -> String {
 }
 
 pub fn load(path: &Path, mode: Mode, password: &str) -> Result<Doc, String> {
-    let meta = std::fs::metadata(path).map_err(io)?;
+    let meta = fs::metadata(path).map_err(io)?;
     let mut info = vec![];
     if let Ok(t) = meta.modified() { info.push(("Modified".into(), date(unix(t)))) }
     if let Ok(t) = meta.created() { info.push(("Created".into(), date(unix(t)))) }
@@ -164,30 +172,36 @@ pub fn load(path: &Path, mode: Mode, password: &str) -> Result<Doc, String> {
     let kind = detect(path, &head);
     let mut notice = None;
     let body = match mode {
-        Mode::Hex => hex(path)?,
+        Mode::Hex => { cut(&mut notice, meta.len()); hex(path)? }
         Mode::Text => plain(path, &mut info, &mut notice)?,
         Mode::Auto => {
             // Decoders are third-party code fed with arbitrary files, so contain a crash.
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(path, kind, password, &mut info, &mut notice))).unwrap_or(Err("the decoder failed".into()));
             r.or_else(|e| {
                 notice = Some(format!("Could not show this as {}: {}", kind.label(), e.trim_end_matches('.')));
-                if looks_text(&head) { plain(path, &mut info, &mut None) } else { hex(path) }
+                if looks_text(&head) { plain(path, &mut info, &mut None) } else { cut(&mut notice, meta.len()); hex(path) }
             })?
         }
     };
     Ok(Doc { path: path.into(), kind, body, info, notice })
 }
+/// How much of a file the hex view shows.
+const MAX_HEX: u64 = if SMALL { 512 << 20 } else { u64::MAX >> 1 };
+fn cut(notice: &mut Option<String>, len: u64) { if len > MAX_HEX && notice.is_none() { *notice = Some(format!("Large file: the 32-bit version of HexaView shows the first {}.", size(MAX_HEX))) } }
+#[cfg(target_arch = "wasm32")]
+fn hex(p: &Path) -> Result<Body, String> { Ok(Body::Hex(Bytes::Memory(read(p)?))) }
+#[cfg(not(target_arch = "wasm32"))]
 fn hex(p: &Path) -> Result<Body, String> {
     let f = File::open(p).map_err(io)?;
     let n = f.metadata().map_err(io)?.len();
     // Safety: the file is opened for reading only. If another program shortens it while it is
     // mapped, Windows refuses the change, so the mapping stays valid. Linux and macOS do not
     // refuse, and reading the lost part would end the program. So all but huge files are copied.
-    if n == 0 || cfg!(unix) && n <= 512 << 20 { return Ok(Body::Hex(Bytes::Memory(std::fs::read(p).map_err(io)?))) }
-    Ok(Body::Hex(Bytes::Mapped(unsafe { memmap2::Mmap::map(&f) }.map_err(io)?)))
+    if n == 0 || cfg!(unix) && n <= MAX_FILE / 2 { return Ok(Body::Hex(Bytes::Memory(fs::read(p).map_err(io)?))) }
+    Ok(Body::Hex(Bytes::Mapped(unsafe { memmap2::MmapOptions::new().len(n.min(MAX_HEX) as usize).map(&f) }.map_err(io)?)))
 }
 fn source(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<String>) -> Result<String, String> {
-    let n = std::fs::metadata(p).map_err(io)?.len();
+    let n = fs::metadata(p).map_err(io)?.len();
     let mut b = vec![];
     File::open(p).map_err(io)?.take(MAX_TEXT).read_to_end(&mut b).map_err(io)?;
     if n > MAX_TEXT {
@@ -212,7 +226,7 @@ fn plain(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<String>
 fn body(p: &Path, kind: Kind, password: &str, info: &mut Vec<(String, String)>, notice: &mut Option<String>) -> Result<Body, String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     Ok(match kind {
-        Kind::Folder | Kind::Binary => hex(p)?,
+        Kind::Folder | Kind::Binary => { cut(notice, fs::metadata(p).map_err(io)?.len()); hex(p)? }
         Kind::Image => { let f = picture(p, info, notice)?; Body::Image(f) }
         Kind::Psd => { let img = psd(&read(p)?)?; dims(info, img.width(), img.height()); Body::Image(vec![Frame { img, ms: 0 }]) }
         Kind::Svg => {
@@ -233,6 +247,8 @@ fn body(p: &Path, kind: Kind, password: &str, info: &mut Vec<(String, String)>, 
         }
         Kind::Sheet => {
             use calamine::Reader;
+            // Sheets are packed well: a small file can need a lot of memory.
+            if SMALL && office::largest_part(p) > 128 << 20 { return Err("the workbook is too large for the 32-bit version of HexaView".into()) }
             let mut w = calamine::open_workbook_auto(p).map_err(|x| e(&x))?;
             let mut v = vec![];
             for name in w.sheet_names() {
@@ -307,7 +323,7 @@ fn body(p: &Path, kind: Kind, password: &str, info: &mut Vec<(String, String)>, 
 fn dims(info: &mut Vec<(String, String)>, w: u32, h: u32) { info.push(("Dimensions".into(), format!("{w} × {h} ({:.1} MP)", w as f64 * h as f64 / 1e6))) }
 fn picture(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<String>) -> Result<Vec<Frame>, String> {
     let e = ext(p);
-    if WIC.contains(&e.as_str()) { let img = sys::wic_decode(p)?; dims(info, img.width(), img.height()); exif(p, info); return Ok(vec![Frame { img, ms: 0 }]) }
+    if needs_system(p) { let img = sys::wic_decode(p)?; dims(info, img.width(), img.height()); exif(p, info); return Ok(vec![Frame { img, ms: 0 }]) }
     let b = read(p)?;
     let r = ImageReader::new(Cursor::new(&b)).with_guessed_format().map_err(io)?;
     let format = r.format().or(ImageFormat::from_extension(&e));
@@ -320,6 +336,8 @@ fn picture(p: &Path, info: &mut Vec<(String, String)>, notice: &mut Option<Strin
             l.max_alloc = Some(4 << 30);
             r.limits(l);
             let mut d = r.into_decoder().map_err(|e| e.to_string())?;
+            let (w, h) = d.dimensions();
+            fits(w, h)?;
             let o = d.orientation().map_err(|e| e.to_string())?;
             let mut i = DynamicImage::from_decoder(d).map_err(|e| e.to_string())?;
             i.apply_orientation(o);
@@ -350,7 +368,7 @@ fn animation(b: &[u8], f: ImageFormat) -> Option<Vec<Frame>> {
         mem += img.len();
         // Browsers also slow down frames that claim to last no time.
         v.push(Frame { img, ms: if ms < 20 { 100 } else { ms } });
-        if mem > 1 << 30 { break }
+        if mem as u64 > MAX_FILE { break }
     }
     Some(v)
 }
@@ -370,7 +388,17 @@ fn exif(p: &Path, info: &mut Vec<(String, String)>) {
 }
 fn svg(b: &[u8], info: &mut Vec<(String, String)>) -> Result<RgbaImage, String> {
     use resvg::{tiny_skia, usvg};
+    #[cfg(not(target_arch = "wasm32"))]
     let fonts = usvg::FontdbResolver::system();
+    // A page cannot read the fonts of the computer, so all text gets the one of the interface.
+    #[cfg(target_arch = "wasm32")]
+    let fonts = usvg::FontdbResolver::new(|| {
+        let mut db = usvg::fontdb::Database::new();
+        for f in eframe::egui::FontDefinitions::default().font_data.values() { db.load_font_data(f.font.as_ref().as_ref().to_vec()) }
+        for set in [usvg::fontdb::Database::set_serif_family, usvg::fontdb::Database::set_sans_serif_family, usvg::fontdb::Database::set_cursive_family, usvg::fontdb::Database::set_fantasy_family] { set(&mut db, "Ubuntu") }
+        db.set_monospace_family("Hack");
+        db
+    });
     let mut res = usvg::Resolvers { font: &fonts, ..Default::default() };
     // Drawings may not pull in other files.
     res.image_href.resolve_string = Box::new(|_, _, _| None);
@@ -378,7 +406,7 @@ fn svg(b: &[u8], info: &mut Vec<(String, String)>) -> Result<RgbaImage, String> 
     let (w, h) = (t.size().width(), t.size().height());
     info.push(("Dimensions".into(), format!("{} × {}", num(w as f64), num(h as f64))));
     // Large enough to stay sharp when zoomed in.
-    let k = (2400.0 / w.max(h)).max(1.0).min(8192.0 / w.max(h));
+    let k = (2400.0 / w.max(h)).max(1.0).min(if SMALL { 4096.0 } else { 8192.0 } / w.max(h));
     let mut px = tiny_skia::Pixmap::new(((w * k).ceil() as u32).max(1), ((h * k).ceil() as u32).max(1)).ok_or("the drawing is empty")?;
     resvg::render(&t, tiny_skia::Transform::from_scale(k, k), &mut px.as_mut());
     let (w, h) = (px.width(), px.height());
@@ -394,10 +422,11 @@ fn psd(b: &[u8]) -> Result<RgbaImage, String> {
     let (ch, h, w, depth, mode) = (u16at(12)?, u32at(14)?, u32at(18)?, u16at(22)?, u16at(24)?);
     if !matches!(depth, 8 | 16) || !matches!(mode, 1 | 3 | 4) { return Err("this colour mode is not supported".into()) }
     if w == 0 || h == 0 || w > 60000 || h > 60000 || w * h > 1 << 29 { return Err("unusable dimensions".into()) }
+    fits(w as u32, h as u32)?;
     let mut i = 26;
     i += 4 + u32at(i)?;
     i += 4 + u32at(i)?;
-    i += if big { 8 + (u32at(i)? << 32 | u32at(i + 4)?) } else { 4 + u32at(i)? };
+    i += if big { 8 + usize::try_from((u32at(i)? as u64) << 32 | u32at(i + 4)? as u64).map_err(|_| cut)? } else { 4 + u32at(i)? };
     let (packed, bps) = (u16at(i)?, depth / 8);
     i += 2;
     let use_ch = ch.min(if mode == 4 { 4 } else if mode == 1 { 2 } else { 4 });
@@ -435,18 +464,21 @@ fn psd(b: &[u8]) -> Result<RgbaImage, String> {
         })
     }))
 }
-/// Pictures that a Markdown file shows from its own folder. Never touches the network.
-fn local_pictures(md: &str, p: &Path) -> Vec<(String, Vec<u8>)> {
+/// Pictures that a Markdown file shows from its own folder: as written, and where they are.
+pub fn picture_paths(md: &str, p: &Path) -> Vec<(String, PathBuf)> {
     let Some(dir) = p.parent() else { return vec![] };
-    let mut v: Vec<(String, Vec<u8>)> = vec![];
+    let mut v: Vec<(String, PathBuf)> = vec![];
     for e in pulldown_cmark::Parser::new(md) {
         let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) = e else { continue };
         let rel = office::percent(&dest_url);
         if rel.contains(':') || rel.starts_with(['/', '\\']) || v.iter().any(|a| a.0 == *dest_url) { continue }
-        let f = dir.join(rel);
-        if std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.len() < 64 << 20) && let Ok(b) = std::fs::read(&f) { v.push((dest_url.to_string(), b)) }
+        v.push((dest_url.to_string(), dir.join(rel.strip_prefix("./").unwrap_or(&rel))));
     }
     v
+}
+/// Never touches the network.
+fn local_pictures(md: &str, p: &Path) -> Vec<(String, Vec<u8>)> {
+    picture_paths(md, p).into_iter().filter(|(_, f)| fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() < 64 << 20)).filter_map(|(n, f)| Some((n, fs::read(f).ok()?))).collect()
 }
 
 // ---------------------------------------------------------------- tables
@@ -493,6 +525,16 @@ pub fn csv(s: &str, delim: Option<char>) -> (Vec<Vec<String>>, char, bool) {
     if !row.is_empty() || !f.is_empty() { row.push(f); rows.push(row) }
     (rows, d, false)
 }
+#[cfg(target_arch = "wasm32")]
+fn db(p: &Path) -> Result<rusqlite::Connection, String> {
+    let mut b = read(p)?;
+    // The write-ahead log is a file of its own, which a page does not have. This opens the rest.
+    for v in b.iter_mut().skip(18).take(2) { *v = 1 }
+    let mut c = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+    c.deserialize_read_exact("main", &b[..], b.len(), true).map_err(|e| e.to_string())?;
+    Ok(c)
+}
+#[cfg(not(target_arch = "wasm32"))]
 fn db(p: &Path) -> Result<rusqlite::Connection, String> {
     use rusqlite::{Connection, OpenFlags};
     let mut wal = p.as_os_str().to_owned();
@@ -605,14 +647,17 @@ fn entropy(b: &[u8]) -> f64 {
 
 // ---------------------------------------------------------------- folders and formatting
 pub fn list(dir: &Path) -> std::io::Result<Vec<FileItem>> {
-    let mut v: Vec<FileItem> = std::fs::read_dir(dir)?.flatten().filter_map(|e| {
+    let mut v: Vec<FileItem> = fs::read_dir(dir)?.flatten().filter_map(|e| {
         let m = e.metadata().ok()?;
         // Hidden or system files
         #[cfg(windows)]
         if std::os::windows::fs::MetadataExt::file_attributes(&m) & 6 != 0 { return None }
-        #[cfg(unix)]
+        #[cfg(not(windows))]
         if e.file_name().to_string_lossy().starts_with('.') { return None }
         let path = e.path();
+        #[cfg(target_arch = "wasm32")]
+        let dir = m.is_dir();
+        #[cfg(not(target_arch = "wasm32"))]
         let dir = m.is_dir() || m.file_type().is_symlink() && path.is_dir();
         Some(FileItem { name: e.file_name().to_string_lossy().into(), kind: if dir { Kind::Folder } else { by_name(&path) }, size: m.len(), modified: m.modified().map_or(0, unix), path })
     }).collect();
@@ -700,6 +745,16 @@ mod tests {
         assert_eq!(d("x.txt", b"\0\x01\x02\x03\x04"), Kind::Binary);
         assert_eq!(d("x.ts", b"let a = 1"), Kind::Text);
         assert_eq!(d("x.dat", b"\0\0\0\x18ftypmp42"), Kind::Video);
+    }
+    #[test]
+    fn memory_limits() {
+        assert!(fits(8000, 8000).is_ok());
+        assert_eq!(fits(8000, 8001).is_err(), SMALL);
+        // Must not overflow.
+        assert_eq!(fits(u32::MAX, u32::MAX).is_err(), SMALL);
+        let mut n = None;
+        cut(&mut n, 3 << 30);
+        assert_eq!(n.is_some(), SMALL);
     }
     #[test]
     fn encodings() {

@@ -1,29 +1,8 @@
-# build-installer.ps1 — makes both ways to share HexaView, in the dist folder:
-#   dist\HexaView-Setup.exe      the installer (Start menu, uninstaller)
-#   dist\HexaView-portable.exe   one file: copy it anywhere and run it
-# Run it from the HexaView folder:  .\build-installer.ps1
-
-# Each step checks its own result ($LASTEXITCODE). We don't use $ErrorActionPreference = "Stop",
-# because cargo prints its normal progress on the error stream, and Windows PowerShell would stop on it.
-Set-Location $PSScriptRoot
-
-Write-Host "1/3 Building the optimized program..."
-cargo build --release
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-
-Write-Host "2/3 Making the portable version..."
-New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item target\release\hexaview.exe dist\HexaView-portable.exe -Force
-
-Write-Host "3/3 Making the installer..."
-# Inno Setup's compiler can be in one of these places.
-$iscc = @(
-  "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-  "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $iscc) { throw "Inno Setup not found. Install it with: winget install JRSoftware.InnoSetup" }
-& $iscc /Q installer.iss
-if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
-
-Get-ChildItem dist | Format-Table Name, @{ n = "Size (MB)"; e = { [math]::Round($_.Length / 1MB, 1) } }
+# Makes both ways to share HexaView: an installer, and one file to copy anywhere (-x86: for 32-bit Windows).
+# All Hexa apps do this in the same way: with release.ps1 in the folder that holds them, which writes to
+# its Releases folder.
+param([switch]$x86)
+$all = Join-Path $PSScriptRoot '..\release.ps1'
+if (-not (Test-Path $all)) { throw 'release.ps1 was not found in the folder above HexaView.' }
+& $all HexaView -For $(if ($x86) { 'windows-x86' } else { 'windows-x64' })
+exit $LASTEXITCODE

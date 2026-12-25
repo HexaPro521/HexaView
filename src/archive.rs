@@ -1,8 +1,9 @@
 //! Lists and unpacks archives. ZIP and TAR are read here; everything else goes through
 //! bsdtar, which ships with Windows and macOS and is a package on Linux (7z, RAR, CAB, ISO, XZ...).
-use std::fs::File;
+use crate::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Debug)]
@@ -69,9 +70,13 @@ fn system_tar() -> Command {
     c.creation_flags(0x0800_0000).stdin(Stdio::null()).stderr(Stdio::piped()).stdout(Stdio::piped());
     c
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn no_tar(e: std::io::Error) -> String {
     if cfg!(target_os = "linux") && e.kind() == std::io::ErrorKind::NotFound { "this archive format needs bsdtar. Install the package \"libarchive-tools\" or \"bsdtar\"".into() } else { err(e) }
 }
+#[cfg(target_arch = "wasm32")]
+fn system_list(_: &Path) -> Res<Vec<Entry>> { Err("only ZIP, TAR and GZ archives can be read in the browser".into()) }
+#[cfg(not(target_arch = "wasm32"))]
 fn system_list(path: &Path) -> Res<Vec<Entry>> {
     let out = system_tar().arg("-tvf").arg(path).output().map_err(no_tar)?;
     let (text, _) = crate::doc::decode(&out.stdout);
@@ -79,6 +84,7 @@ fn system_list(path: &Path) -> Res<Vec<Entry>> {
     if v.is_empty() && !out.status.success() { return Err("this archive format is not supported".into()) }
     Ok(v)
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_line(l: &str) -> Option<Entry> {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\S)\S*\s+\d+\s+.*?(\d+)\s+((?:[^\d\s]\S*\s+\d+|\d+\s+[^\d\s]\S*)\s+(?:\d+:\d+|\d{4}))\s(.+)$").unwrap());
     let c = RE.captures(l)?;
@@ -91,7 +97,7 @@ fn safe(name: &str) -> Option<PathBuf> {
     // Some archives made on Windows use backslashes.
     for c in Path::new(&name.replace('\\', "/")).components() {
         match c {
-            Component::Normal(p) if cfg!(unix) || !p.to_string_lossy().contains(':') => out.push(p),
+            Component::Normal(p) if cfg!(not(windows)) || !p.to_string_lossy().contains(':') => out.push(p),
             Component::CurDir => {}
             _ => return None,
         }
@@ -117,7 +123,7 @@ impl Archive {
         let e = &self.entries[index];
         if e.locked { return Err("This item is protected with a password.".into()) }
         let to = dir.join(safe(&e.name).and_then(|p| p.file_name().map(PathBuf::from)).ok_or("This item has an unusable name.")?);
-        std::fs::create_dir_all(dir).map_err(err)?;
+        fs::create_dir_all(dir).map_err(err)?;
         match self.format {
             Format::Zip => {
                 let mut z = zip::ZipArchive::new(BufReader::new(File::open(&self.path).map_err(err)?)).map_err(err)?;
@@ -137,6 +143,9 @@ impl Archive {
         }
         Ok(to)
     }
+    #[cfg(target_arch = "wasm32")]
+    fn system_one(&self, _: &Entry, _: &Path) -> Res<()> { Err("This item is packed in a way the browser version cannot read.".into()) }
+    #[cfg(not(target_arch = "wasm32"))]
     fn system_one(&self, e: &Entry, to: &Path) -> Res<()> {
         // tar treats these characters as wildcards.
         let mut pat = String::new();
@@ -146,18 +155,18 @@ impl Archive {
         let _ = child.kill();
         let _ = child.wait();
         copied?;
-        if e.size > 0 && std::fs::metadata(to).map_err(err)?.len() == 0 { return Err("This item could not be unpacked. It may be protected with a password.".into()) }
+        if e.size > 0 && fs::metadata(to).map_err(err)?.len() == 0 { return Err("This item could not be unpacked. It may be protected with a password.".into()) }
         Ok(())
     }
     /// Unpacks everything into a new folder inside `parent`. Never overwrites anything.
     pub fn extract_all(&self, parent: &Path) -> Res<PathBuf> {
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy().trim_end_matches(".tar").trim().to_string();
         let stem = if stem.is_empty() { "archive".into() } else { stem };
-        let dest = (1..).map(|i| parent.join(if i == 1 { stem.clone() } else { format!("{stem} ({i})") })).find(|p| !p.exists()).unwrap();
-        std::fs::create_dir(&dest).map_err(err)?;
+        let dest = (1..).map(|i| parent.join(if i == 1 { stem.clone() } else { format!("{stem} ({i})") })).find(|p| !fs::exists(p)).unwrap();
+        fs::create_dir(&dest).map_err(err)?;
         let place = |name: &str, dir: bool| -> Res<Option<PathBuf>> {
             let Some(p) = safe(name).map(|p| dest.join(p)) else { return Ok(None) };
-            std::fs::create_dir_all(if dir { &p } else { p.parent().unwrap() }).map_err(err)?;
+            fs::create_dir_all(if dir { &p } else { p.parent().unwrap() }).map_err(err)?;
             Ok((!dir).then_some(p))
         };
         match self.format {
@@ -174,6 +183,9 @@ impl Archive {
                 if let Some(p) = place(&name, kind.is_dir())? { copy(&mut f, &p, size)? }
             },
             Format::Gz => { self.extract_one(0, &dest)?; }
+            #[cfg(target_arch = "wasm32")]
+            Format::System => {}
+            #[cfg(not(target_arch = "wasm32"))]
             Format::System => {
                 // bsdtar itself refuses absolute paths and "..".
                 let o = system_tar().arg("-xf").arg(&self.path).arg("-C").arg(&dest).output().map_err(err)?;

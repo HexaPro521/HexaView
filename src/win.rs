@@ -63,12 +63,21 @@ pub fn wic_decode(path: &Path) -> Result<RgbaImage, String> {
             let s = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &d.GetFrame(0)?)?;
             let (mut w, mut h) = (0, 0);
             s.GetSize(&mut w, &mut h)?;
+            crate::doc::fits(w, h).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_OUTOFMEMORY, e))?;
             let mut px = vec![0u8; w as usize * h as usize * 4];
             s.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
             RgbaImage::from_raw(w, h, px).ok_or_else(windows::core::Error::empty)
         }
     };
     run().map_err(|e| format!("Windows has no codec that can read this picture ({})", e.message()))
+}
+
+/// True if animations are switched off in the Windows settings.
+pub fn calm() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut on = windows::core::BOOL(1);
+    let r = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    r.is_ok() && !on.as_bool()
 }
 
 /// Files that would run rather than open.
@@ -123,7 +132,17 @@ pub mod pdf {
             Ok((doc, sizes)) => {
                 if tx.send(Ok(sizes)).is_err() { return }
                 // Ends when the Pdf is dropped.
-                for (page, width, reply) in jobs { let _ = reply.send(draw(&doc, page, width)); }
+                // Windows multiplies the size by the scaling of the display. The first page tells by how much.
+                let mut scale = 1.0;
+                for (page, width, reply) in jobs {
+                    let ask = |scale: f64| draw(&doc, page, ((width as f64 / scale).round() as u32).max(1));
+                    let mut r = ask(scale);
+                    if let Ok(i) = &r {
+                        let real = i.width() as f64 / (width as f64 / scale).round().max(1.0);
+                        if (real / scale - 1.0).abs() > 0.02 && width > 50 { scale = real; r = ask(scale) }
+                    }
+                    let _ = reply.send(r);
+                }
             }
             Err(e) => { let _ = tx.send(Err(e)); }
         });

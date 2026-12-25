@@ -1,14 +1,14 @@
 //! One view per kind of content.
 use crate::doc::{self, Body, Doc, Kind, Table};
 use crate::text::{HexView, TextView};
-use crate::{app::Settings, archive::Archive, media::Player, mesh, sys, theme};
+use crate::{app::Settings, archive::Archive, gpu, media::Player, mesh, sys, task, theme};
 use eframe::egui::{self, Color32, ColorImage, FontFamily, FontId, Key, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, UiBuilder, Vec2, pos2, vec2};
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
 pub enum Act { Open(std::path::PathBuf), Extract(usize), ExtractAll, Unlock(String), Toast(String), Fullscreen }
-pub struct Env<'a> { pub find: &'a str, pub step: i32, pub set: &'a mut Settings, pub acts: Vec<Act>, pub thumbs: &'a mut Thumbs }
+pub struct Env<'a> { pub find: &'a str, pub step: i32, pub set: &'a mut Settings, pub acts: Vec<Act>, pub thumbs: &'a mut Thumbs, /** How far the view has appeared, 0 to 1. */ pub new: f32, /** Where it comes from: 1 right, -1 left. */ pub side: f32 }
 
 pub mod icon {
     /// Segoe icons, part of Windows.
@@ -17,7 +17,7 @@ pub mod icon {
         pub const MENU: &str = "\u{E700}"; pub const BACK: &str = "\u{E72B}"; pub const OPEN: &str = "\u{E8E5}"; pub const FOLDER: &str = "\u{E8B7}"; pub const SEARCH: &str = "\u{E721}"; pub const INFO: &str = "\u{E946}"; pub const MORE: &str = "\u{E712}"; pub const PLAY: &str = "\u{E768}"; pub const PAUSE: &str = "\u{E769}"; pub const VOLUME: &str = "\u{E767}"; pub const MUTE: &str = "\u{E74F}"; pub const FULL: &str = "\u{E740}"; pub const ROTATE: &str = "\u{E7AD}"; pub const PLUS: &str = "\u{E8A3}"; pub const MINUS: &str = "\u{E71F}"; pub const COPY: &str = "\u{E8C8}"; pub const SAVE: &str = "\u{E74E}"; pub const LEFT: &str = "\u{E76B}"; pub const RIGHT: &str = "\u{E76C}"; pub const UP: &str = "\u{E74A}"; pub const PREV: &str = "\u{E70E}"; pub const NEXT: &str = "\u{E70D}"; pub const LOOP: &str = "\u{E8EE}"; pub const CLOSE: &str = "\u{E711}"; pub const LOCK: &str = "\u{E72E}"; pub const IMAGE: &str = "\u{EB9F}"; pub const VIDEO: &str = "\u{E714}"; pub const AUDIO: &str = "\u{E8D6}"; pub const FONT: &str = "\u{E8D2}"; pub const ARCHIVE: &str = "\u{F012}"; pub const PROGRAM: &str = "\u{E756}"; pub const TABLE: &str = "\u{E80A}"; pub const TEXT: &str = "\u{E8A5}"; pub const MODEL: &str = "\u{F158}"; pub const FILE: &str = "\u{E7C3}";
     }
     /// Phosphor icons, built in.
-    #[cfg(unix)]
+    #[cfg(not(windows))]
     mod names { pub use egui_phosphor::regular::{LIST as MENU, ARROW_LEFT as BACK, FILE_ARROW_UP as OPEN, FOLDER, MAGNIFYING_GLASS as SEARCH, INFO, DOTS_THREE as MORE, PLAY, PAUSE, SPEAKER_HIGH as VOLUME, SPEAKER_X as MUTE, ARROWS_OUT as FULL, ARROW_CLOCKWISE as ROTATE, MAGNIFYING_GLASS_PLUS as PLUS, MAGNIFYING_GLASS_MINUS as MINUS, COPY, FLOPPY_DISK as SAVE, CARET_LEFT as LEFT, CARET_RIGHT as RIGHT, ARROW_UP as UP, CARET_UP as PREV, CARET_DOWN as NEXT, REPEAT as LOOP, X as CLOSE, LOCK, IMAGE, FILM_STRIP as VIDEO, MUSIC_NOTES as AUDIO, TEXT_AA as FONT, FILE_ZIP as ARCHIVE, APP_WINDOW as PROGRAM, TABLE, FILE_TEXT as TEXT, CUBE as MODEL, FILE}; }
     pub use names::*;
     use crate::doc::Kind;
@@ -33,24 +33,20 @@ fn fit(size: Vec2, room: Vec2) -> f32 { (room.x / size.x).min(room.y / size.y) }
 fn hint(ui: &Ui, text: &str) { let r = ui.max_rect(); ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), theme::dim(ui)); }
 
 // ---------------------------------------------------------------- thumbnails
-pub struct Thumbs { map: HashMap<std::path::PathBuf, Option<TextureHandle>>, ask: mpsc::Sender<std::path::PathBuf>, got: mpsc::Receiver<(std::path::PathBuf, Option<ColorImage>)> }
+pub struct Thumbs { map: HashMap<std::path::PathBuf, Option<TextureHandle>>, ask: task::Queue<std::path::PathBuf>, got: mpsc::Receiver<(std::path::PathBuf, Option<ColorImage>)> }
 impl Thumbs {
     pub fn new(ctx: &egui::Context) -> Self {
-        let (ask, jobs) = mpsc::channel::<std::path::PathBuf>();
         let (tx, got) = mpsc::channel();
         let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            while let Ok(first) = jobs.recv() {
-                // Newest first: that is what is on screen now.
-                let mut all = vec![first];
-                all.extend(jobs.try_iter());
-                while let Some(p) = all.pop() {
-                    let img = sys::shell_image(&p, 192, sys::Want::Any).map(|i| color(&i));
-                    if tx.send((p, img)).is_err() { return }
-                    ctx.request_repaint();
-                    all.extend(jobs.try_iter());
-                }
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        let ask = task::worker(move |p: std::path::PathBuf| {
+            let img = sys::shell_image(&p, 192, sys::Want::Any).map(|i| color(&i));
+            if tx.send((p, img)).is_ok() { ctx.request_repaint() }
+        });
+        #[cfg(target_arch = "wasm32")]
+        let ask = task::worker(move |p: std::path::PathBuf| {
+            let (tx, ctx) = (tx.clone(), ctx.clone());
+            async move { let img = sys::thumbnail(&p).await.map(|i| color(&i)); if tx.send((p, img)).is_ok() { ctx.request_repaint() } }
         });
         Self { map: HashMap::new(), ask, got }
     }
@@ -73,10 +69,13 @@ fn folder(ui: &mut Ui, items: &[doc::FileItem], env: &mut Env) {
             for it in show.iter().skip(r * cols).take(cols) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
                 let resp = resp.on_hover_text(&it.name).accessible_name(&it.name);
-                if resp.hovered() { ui.painter().rect_filled(rect.shrink(3.0), 6.0, ui.visuals().widgets.hovered.weak_bg_fill); }
+                let glow = ui.ctx().animate_bool_responsive(resp.id.with("glow"), resp.hovered());
+                ui.painter().rect_filled(rect.shrink(3.0), 6.0, ui.visuals().widgets.hovered.weak_bg_fill.gamma_multiply(glow));
                 let pic = Rect::from_min_size(rect.min + vec2(16.0, 10.0), vec2(w - 32.0, 92.0));
-                match env.thumbs.get(ui.ctx(), &it.path) {
-                    Some(t) => { let s = t.resolution_vec2(); let k = fit(s, pic.size()).min(1.0); ui.painter().image(t.id(), Rect::from_center_size(pic.center(), s * k), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE); }
+                let thumb = env.thumbs.get(ui.ctx(), &it.path);
+                let shown = ui.ctx().animate_bool_responsive(egui::Id::unique(("thumb", &it.path)), thumb.is_some());
+                match thumb {
+                    Some(t) => { let s = t.resolution_vec2(); let k = fit(s, pic.size()).min(1.0) * (1.0 + 0.05 * glow); ui.painter().image(t.id(), Rect::from_center_size(pic.center(), s * k), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(shown)); }
                     None => { ui.painter().text(pic.center(), egui::Align2::CENTER_CENTER, icon::of(it.kind), FontId::new(34.0, FontFamily::Name("icons".into())), theme::dim(ui)); }
                 }
                 let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left() + 8.0, pic.bottom() + 6.0), rect.max - vec2(8.0, 2.0))).layout(egui::Layout::top_down(egui::Align::Center)));
@@ -90,10 +89,31 @@ fn folder(ui: &mut Ui, items: &[doc::FileItem], env: &mut Env) {
 
 // ---------------------------------------------------------------- pictures
 struct Level { size: [u32; 2], tiles: Vec<([u32; 4], TextureHandle)> }
-pub struct ImageView { frames: Vec<doc::Frame>, frame: usize, next: f64, pub paused: bool, small: Vec<RgbaImage>, level: Option<(usize, Level)>, zoom: Option<f32>, off: Vec2, spot: Option<(u32, u32, [u8; 4])>, shown: f32 }
+impl Level {
+    /// Draws the picture into `pic`, turned around its middle.
+    fn paint(&self, p: &egui::Painter, pic: Rect, turn: f32) {
+        let k = vec2(pic.width() / self.size[0] as f32, pic.height() / self.size[1] as f32);
+        for ([x, y, tw, th], t) in &self.tiles {
+            // Draw only the part of a tile that does not overlap its neighbours.
+            let (l, u) = ((*x > 0) as u32 as f32, (*y > 0) as u32 as f32);
+            let (rt, b) = ((x + tw < self.size[0]) as u32 as f32, (y + th < self.size[1]) as u32 as f32);
+            let at = |px: f32, py: f32| pic.min + vec2((*x as f32 + px) * k.x, (*y as f32 + py) * k.y);
+            let (tw, th) = (*tw as f32, *th as f32);
+            let (to, uv) = (Rect::from_min_max(at(l, u), at(tw - rt, th - b)), Rect::from_min_max(pos2(l / tw, u / th), pos2(1.0 - rt / tw, 1.0 - b / th)));
+            if turn == 0.0 { p.image(t.id(), to, uv, Color32::WHITE); continue }
+            let mut m = egui::Mesh::with_texture(t.id());
+            m.add_rect_with_uv(to, uv, Color32::WHITE);
+            m.rotate(egui::emath::Rot2::from_angle(turn), pic.center());
+            p.add(m);
+        }
+    }
+}
+/// The picture before this one, on its way out.
+pub struct Leaving(Level, Rect);
+pub struct ImageView { frames: Vec<doc::Frame>, frame: usize, next: f64, pub paused: bool, small: Vec<RgbaImage>, level: Option<(usize, Level)>, zoom: Option<f32>, off: Vec2, spot: Option<(u32, u32, [u8; 4])>, shown: f32, moving: bool, turn: f32, pic: Rect, pub old: Option<Leaving> }
 impl ImageView {
     fn new(frames: Vec<doc::Frame>) -> Self {
-        let mut v = Self { frames, frame: 0, next: 0.0, paused: false, small: vec![], level: None, zoom: None, off: Vec2::ZERO, spot: None, shown: 1.0 };
+        let mut v = Self { frames, frame: 0, next: 0.0, paused: false, small: vec![], level: None, zoom: None, off: Vec2::ZERO, spot: None, shown: 1.0, moving: false, turn: 0.0, pic: Rect::ZERO, old: None };
         v.shrink();
         v
     }
@@ -104,7 +124,11 @@ impl ImageView {
         if self.frames.len() > 1 { return }
         while let i = self.small.last().unwrap_or(&self.frames[0].img) && i.width().max(i.height()) > 1024 { let n = image::imageops::thumbnail(i, (i.width() / 2).max(1), (i.height() / 2).max(1)); self.small.push(n) }
     }
-    fn rotate(&mut self) { for f in &mut self.frames { f.img = image::imageops::rotate90(&f.img) } self.shrink(); self.off = Vec2::ZERO }
+    pub fn leave(&mut self) -> Option<Leaving> { Some(Leaving(self.level.take()?.1, self.pic)) }
+    /// A button or key: moves there smoothly.
+    fn zoom_to(&mut self, z: Option<f32>) { self.zoom = z; self.moving = true }
+    fn zoom_by(&mut self, k: f32) { let z = self.zoom.unwrap_or(self.shown) * k; self.zoom_to(Some(z)) }
+    fn rotate(&mut self) { self.turn -= std::f32::consts::FRAC_PI_2; self.moving = true; for f in &mut self.frames { f.img = image::imageops::rotate90(&f.img) } self.shrink(); self.off = Vec2::ZERO }
     fn img(&self) -> &RgbaImage { &self.frames[self.frame].img }
     fn upload(&mut self, ctx: &egui::Context, l: usize) {
         if self.level.as_ref().is_some_and(|x| x.0 == l) { return }
@@ -123,10 +147,10 @@ impl ImageView {
     }
     fn ui(&mut self, ui: &mut Ui, env: &mut Env, path: &std::path::Path) {
         egui::Panel::bottom("image-tools").exact_size(40.0).show(ui, |ui| ui.horizontal_centered(|ui| {
-            if tool(ui, false, icon::MINUS, "Zoom out (-)").clicked() { self.zoom = Some(self.shown / 1.25) }
-            if tool(ui, false, icon::PLUS, "Zoom in (+)").clicked() { self.zoom = Some(self.shown * 1.25) }
-            if ui.selectable_label(self.zoom.is_none(), "Fit").on_hover_text("Fit to window (0)").clicked() { self.zoom = None }
-            if ui.selectable_label(self.zoom == Some(1.0), "100%").on_hover_text("Actual size (1)").clicked() { self.zoom = Some(1.0) }
+            if tool(ui, false, icon::MINUS, "Zoom out (-)").clicked() { self.zoom_by(0.8) }
+            if tool(ui, false, icon::PLUS, "Zoom in (+)").clicked() { self.zoom_by(1.25) }
+            if ui.selectable_label(self.zoom.is_none(), "Fit").on_hover_text("Fit to window (0)").clicked() { self.zoom_to(None) }
+            if ui.selectable_label(self.zoom == Some(1.0), "100%").on_hover_text("Actual size (1)").clicked() { self.zoom_to(Some(1.0)) }
             if tool(ui, false, icon::ROTATE, "Rotate (R)").clicked() { self.rotate() }
             if self.frames.len() > 1 {
                 ui.separator();
@@ -136,7 +160,7 @@ impl ImageView {
             }
             ui.separator();
             if tool(ui, false, icon::COPY, "Copy picture").clicked() { ui.ctx().copy_image(color(self.img())); env.acts.push(Act::Toast("Picture copied".into())) }
-            if tool(ui, false, icon::SAVE, "Save a copy as…").clicked() { self.save(env, path) }
+            if tool(ui, false, icon::SAVE, if cfg!(target_arch = "wasm32") { "Download as PNG" } else { "Save a copy as…" }).clicked() { self.save(env, path) }
             if tool(ui, false, icon::FULL, "Full screen (F11)").clicked() { env.acts.push(Act::Fullscreen) }
         }));
         let rect = ui.available_rect_before_wrap();
@@ -146,14 +170,21 @@ impl ImageView {
         let size = vec2(w as f32, h as f32) / ppp;
         let fitted = fit(size, rect.size() - Vec2::splat(24.0)).min(1.0);
         if !ui.ctx().egui_wants_keyboard_input() {
-            ui.input(|i| for e in &i.events { if let egui::Event::Text(t) = e { match t.as_str() { "+" | "=" => self.zoom = Some(self.shown * 1.25), "-" => self.zoom = Some(self.shown / 1.25), "0" => self.zoom = None, "1" => self.zoom = Some(1.0), "r" | "R" => self.rotate(), " " => self.paused = !self.paused, _ => {} } } });
+            ui.input(|i| for e in &i.events { if let egui::Event::Text(t) = e { match t.as_str() { "+" | "=" => self.zoom_by(1.25), "-" => self.zoom_by(0.8), "0" => self.zoom_to(None), "1" => self.zoom_to(Some(1.0)), "r" | "R" => self.rotate(), " " => self.paused = !self.paused, _ => {} } } });
         }
         let old = self.shown;
-        if r.double_clicked() { self.zoom = if self.zoom.is_none() { Some(1.0) } else { None } }
+        if r.double_clicked() { self.zoom_to(if self.zoom.is_none() { Some(1.0) } else { None }) }
         let mut anchor = rect.center();
-        if r.hovered() { let (s, z) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta())); let k = z * (s / 240.0).exp(); if k != 1.0 { self.zoom = Some(old * k); anchor = r.hover_pos().unwrap_or(anchor) } }
-        let z = self.zoom.unwrap_or(fitted).clamp((4.0 / w.max(h) as f32).min(0.05), 64.0);
-        if self.zoom.is_some() { self.zoom = Some(z) }
+        if r.hovered() { let (s, z) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta())); let k = z * (s / 240.0).exp(); if k != 1.0 { self.zoom = Some(old * k); self.moving = false; anchor = r.hover_pos().unwrap_or(anchor) } }
+        let goal = self.zoom.unwrap_or(fitted).clamp((4.0 / w.max(h) as f32).min(0.05), 64.0);
+        if self.zoom.is_some() { self.zoom = Some(goal) }
+        let step = theme::ease(ui.ctx());
+        let mut z = goal;
+        if self.moving {
+            z = old * (goal / old).powf(step);
+            self.turn *= 1.0 - step;
+            if (z / goal - 1.0).abs() < 0.002 && self.turn.abs() < 0.004 { (z, self.turn, self.moving) = (goal, 0.0, false) } else { ui.ctx().request_repaint() }
+        }
         // Keep the point under the cursor where it is.
         let from = anchor - rect.center() - self.off;
         self.off += from - from * (z / old);
@@ -162,8 +193,11 @@ impl ImageView {
         let (w, h) = self.img().dimensions();
         let size = vec2(w as f32, h as f32) / ppp * z;
         let slack = ((size - rect.size()) / 2.0 + Vec2::splat(40.0)).max(Vec2::ZERO);
-        self.off = if self.zoom.is_none() { Vec2::ZERO } else { vec2(if size.x <= rect.width() { 0.0 } else { self.off.x.clamp(-slack.x, slack.x) }, if size.y <= rect.height() { 0.0 } else { self.off.y.clamp(-slack.y, slack.y) }) };
-        let pic = Rect::from_center_size(rect.center() + self.off, size);
+        self.off = if self.zoom.is_none() { if self.moving { self.off * (1.0 - step) } else { Vec2::ZERO } } else { vec2(if size.x <= rect.width() { 0.0 } else { self.off.x.clamp(-slack.x, slack.x) }, if size.y <= rect.height() { 0.0 } else { self.off.y.clamp(-slack.y, slack.y) }) };
+        // Pictures come in from the side that they are on in the folder.
+        let slide = vec2(env.side * 48.0, 0.0);
+        let pic = Rect::from_center_size(rect.center() + self.off, size).translate(slide * (1.0 - env.new));
+        self.pic = pic;
         if self.frames.len() > 1 && !self.paused {
             let now = ui.input(|i| i.time);
             if self.next == 0.0 { self.next = now + self.frames[self.frame].ms as f64 / 1e3 }
@@ -171,23 +205,30 @@ impl ImageView {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((self.next - now).max(0.0)));
         } else { self.next = 0.0 }
         let l = if z >= 1.0 { 0 } else { ((1.0 / z).log2().floor() as usize).min(self.small.len()) };
+        // While zooming, the copy that is there will do.
+        let l = match &self.level { Some((have, _)) if self.moving => *have, _ => l };
         self.upload(ui.ctx(), l);
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, theme::stage(ui.visuals().dark_mode));
-        checker(&p, pic.intersect(rect), ui.visuals().dark_mode);
-        let (_, lv) = self.level.as_ref().unwrap();
-        let k = vec2(pic.width() / lv.size[0] as f32, pic.height() / lv.size[1] as f32);
-        for ([x, y, tw, th], t) in &lv.tiles {
-            // Draw only the part of a tile that does not overlap its neighbours.
-            let (l, u) = ((*x > 0) as u32 as f32, (*y > 0) as u32 as f32);
-            let (rt, b) = ((x + tw < lv.size[0]) as u32 as f32, (y + th < lv.size[1]) as u32 as f32);
-            let at = |px: f32, py: f32| pic.min + vec2((*x as f32 + px) * k.x, (*y as f32 + py) * k.y);
-            let (tw, th) = (*tw as f32, *th as f32);
-            p.image(t.id(), Rect::from_min_max(at(l, u), at(tw - rt, th - b)), Rect::from_min_max(pos2(l / tw, u / th), pos2(1.0 - rt / tw, 1.0 - b / th)), Color32::WHITE);
+        if env.new >= 1.0 { self.old = None }
+        if let Some(Leaving(l, at)) = &self.old {
+            let mut p = p.clone();
+            p.multiply_opacity(1.0 - env.new * env.new);
+            l.paint(&p, at.translate(-slide * env.new), 0.0);
         }
+        let mut p = p;
+        p.multiply_opacity(env.new);
+        if self.turn == 0.0 { checker(&p, pic.intersect(rect), ui.visuals().dark_mode) }
+        self.level.as_ref().unwrap().1.paint(&p, pic, self.turn);
         self.spot = r.hover_pos().filter(|q| pic.contains(*q)).map(|q| { let (x, y) = ((((q.x - pic.left()) / pic.width() * w as f32) as u32).min(w - 1), (((q.y - pic.top()) / pic.height() * h as f32) as u32).min(h - 1)); (x, y, self.img().get_pixel(x, y).0) });
         if r.dragged() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing) }
     }
+    #[cfg(target_arch = "wasm32")]
+    fn save(&self, _: &mut Env, path: &std::path::Path) {
+        let mut b = std::io::Cursor::new(vec![]);
+        if self.img().write_to(&mut b, image::ImageFormat::Png).is_ok() { sys::download_bytes(&format!("{} copy.png", path.file_stem().unwrap_or_default().to_string_lossy()), b.get_ref()) }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     fn save(&self, env: &mut Env, path: &std::path::Path) {
         let name = format!("{} copy.png", path.file_stem().unwrap_or_default().to_string_lossy());
         let Some(to) = rfd::FileDialog::new().set_file_name(name).add_filter("PNG", &["png"]).add_filter("JPEG", &["jpg", "jpeg"]).add_filter("WebP", &["webp"]).add_filter("BMP", &["bmp"]).add_filter("TIFF", &["tif", "tiff"]).save_file() else { return };
@@ -195,6 +236,7 @@ impl ImageView {
     }
     fn status(&self) -> String { format!("{}{:.0}%", self.spot.map_or(String::new(), |(x, y, c)| format!("{x}, {y}   #{:02X}{:02X}{:02X}{}   ", c[0], c[1], c[2], if c[3] < 255 { format!(" · {:.0}% opaque", c[3] as f32 / 2.55) } else { String::new() })), self.shown * 100.0) }
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_image(i: &RgbaImage, to: &std::path::Path) -> Result<(), String> {
     if matches!(doc::ext(to).as_str(), "jpg" | "jpeg") {
         // JPEG has no transparency: put the picture on white.
@@ -292,7 +334,7 @@ impl DbView {
         let Some((t, _)) = self.tables.get(self.at).cloned() else { return };
         let (tx, rx) = mpsc::channel();
         let (p, o, c) = (self.path.clone(), self.offset, ctx.clone());
-        std::thread::spawn(move || { let _ = tx.send(doc::db_page(&p, &t, o, PAGE)); c.request_repaint() });
+        task::spawn(move || { let _ = tx.send(doc::db_page(&p, &t, o, PAGE)); c.request_repaint() });
         self.job = Some(rx);
     }
     fn ui(&mut self, ui: &mut Ui, find: &str) {
@@ -325,24 +367,16 @@ impl DbView {
 
 // ---------------------------------------------------------------- PDF
 type Rendered = (usize, u32, Result<ColorImage, String>);
-pub struct PdfView { sizes: Vec<[f32; 2]>, ask: mpsc::Sender<(usize, u32)>, got: mpsc::Receiver<Rendered>, waiting: HashMap<usize, u32>, tex: HashMap<usize, (u32, TextureHandle)>, failed: HashMap<usize, String>, zoom: f32, page: usize, goto: Option<usize>, field: String, at: f32 }
+pub struct PdfView { sizes: Vec<[f32; 2]>, ask: task::Queue<(usize, u32)>, got: mpsc::Receiver<Rendered>, waiting: HashMap<usize, u32>, tex: HashMap<usize, (u32, TextureHandle)>, failed: HashMap<usize, String>, zoom: f32, /** The zoom and page it is moving to. */ aim: f32, glide: Option<usize>, width: f32, room: f32, page: usize, goto: Option<usize>, field: String, at: f32 }
 impl PdfView {
     fn new(pdf: sys::pdf::Pdf, ctx: &egui::Context) -> Self {
-        let (ask, jobs) = mpsc::channel::<(usize, u32)>();
         let (tx, got) = mpsc::channel();
         let (sizes, ctx) = (pdf.sizes.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            while let Ok(first) = jobs.recv() {
-                let mut all = vec![first];
-                all.extend(jobs.try_iter());
-                while let Some((p, w)) = all.pop() {
-                    if tx.send((p, w, pdf.render(p, w).map(|i| color(&i)))).is_err() { return }
-                    ctx.request_repaint();
-                    all.extend(jobs.try_iter());
-                }
-            }
-        });
-        Self { sizes, ask, got, waiting: HashMap::new(), tex: HashMap::new(), failed: HashMap::new(), zoom: 1.0, page: 0, goto: None, field: String::new(), at: 0.0 }
+        let draw = move |(p, w)| if tx.send((p, w, pdf.render(p, w).map(|i| color(&i)))).is_ok() { ctx.request_repaint() };
+        #[cfg(target_arch = "wasm32")]
+        let draw = move |j| { draw(j); std::future::ready(()) };
+        let ask = task::worker(draw);
+        Self { sizes, ask, got, waiting: HashMap::new(), tex: HashMap::new(), failed: HashMap::new(), zoom: 1.0, aim: 1.0, glide: None, width: 0.0, room: 0.0, page: 0, goto: None, field: String::new(), at: 0.0 }
     }
     fn ui(&mut self, ui: &mut Ui, env: &mut Env) {
         while let Ok((p, w, r)) = self.got.try_recv() {
@@ -350,44 +384,67 @@ impl PdfView {
             match r { Ok(i) => { self.tex.insert(p, (w, ui.ctx().load_texture("page", i, TextureOptions::LINEAR))); } Err(e) => { self.failed.insert(p, e); } }
         }
         let n = self.sizes.len();
-        let mut zoom = self.zoom;
+        // Where the next page is counted from.
+        let page = self.glide.unwrap_or(self.page);
         egui::Panel::bottom("pdf-tools").exact_size(40.0).show(ui, |ui| ui.horizontal_centered(|ui| {
-            if tool(ui, false, icon::PREV, "Previous page").clicked() { self.goto = Some(self.page.saturating_sub(1)) }
-            if tool(ui, false, icon::NEXT, "Next page").clicked() { self.goto = Some((self.page + 1).min(n - 1)) }
+            if tool(ui, false, icon::PREV, "Previous page").clicked() { self.goto = Some(page.saturating_sub(1)) }
+            if tool(ui, false, icon::NEXT, "Next page").clicked() { self.goto = Some((page + 1).min(n - 1)) }
             let r = ui.add(egui::TextEdit::singleline(&mut self.field).desired_width(44.0).align(egui::Align2::CENTER_CENTER)).accessible_name("Page");
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { if let Ok(p) = self.field.trim().parse::<usize>() { self.goto = Some(p.clamp(1, n) - 1) } }
             if !r.has_focus() { self.field = (self.page + 1).to_string() }
             ui.label(format!("of {n}"));
             ui.separator();
-            if tool(ui, false, icon::MINUS, "Zoom out (Ctrl -)").clicked() { zoom /= 1.2 }
-            if tool(ui, false, icon::PLUS, "Zoom in (Ctrl +)").clicked() { zoom *= 1.2 }
-            if ui.selectable_label(self.zoom == 1.0, "Fit").clicked() { zoom = 1.0 }
+            if tool(ui, false, icon::MINUS, "Zoom out (Ctrl -)").clicked() { self.aim /= 1.2 }
+            if tool(ui, false, icon::PLUS, "Zoom in (Ctrl +)").clicked() { self.aim *= 1.2 }
+            if ui.selectable_label(self.aim == 1.0, "Fit").clicked() { self.aim = 1.0 }
             if tool(ui, false, icon::FULL, "Full screen (F11)").clicked() { env.acts.push(Act::Fullscreen) }
         }));
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0.0, theme::stage(ui.visuals().dark_mode));
-        if ui.rect_contains_pointer(rect) { zoom *= ui.input(|i| i.zoom_delta()) }
-        if !ui.ctx().egui_wants_keyboard_input() { ui.input(|i| { if i.key_pressed(Key::PageDown) { self.goto = Some((self.page + 1).min(n - 1)) } if i.key_pressed(Key::PageUp) { self.goto = Some(self.page.saturating_sub(1)) } if i.key_pressed(Key::Home) { self.goto = Some(0) } if i.key_pressed(Key::End) { self.goto = Some(n - 1) } }) }
-        let zoom = zoom.clamp(0.2, 6.0);
+        ui.multiply_opacity(env.new);
+        let step = theme::ease(ui.ctx());
+        let pinch = if ui.rect_contains_pointer(rect) { ui.input(|i| i.zoom_delta()) } else { 1.0 };
+        if pinch != 1.0 { self.aim = self.zoom * pinch }
+        self.aim = self.aim.clamp(0.2, 6.0);
+        let mut zoom = self.zoom * (self.aim / self.zoom).powf(if pinch != 1.0 { 1.0 } else { step });
+        if (zoom / self.aim - 1.0).abs() < 0.002 { zoom = self.aim }
+        if !ui.ctx().egui_wants_keyboard_input() { ui.input(|i| { if i.key_pressed(Key::PageDown) { self.goto = Some((page + 1).min(n - 1)) } if i.key_pressed(Key::PageUp) { self.goto = Some(page.saturating_sub(1)) } if i.key_pressed(Key::Home) { self.goto = Some(0) } if i.key_pressed(Key::End) { self.goto = Some(n - 1) } }) }
         // At zoom 1 a page fills the width, up to a comfortable limit.
         let widest = self.sizes.iter().map(|s| s[0]).fold(1.0, f32::max);
         let unit = (rect.width() - 40.0).clamp(100.0, 980.0) / widest;
         let gap = 14.0;
         let layout = |z: f32| -> Vec<f32> { let mut y = gap; let mut v: Vec<f32> = self.sizes.iter().map(|s| { let t = y; y += s[1] * unit * z + gap; t }).collect(); v.push(y); v };
         let tops = layout(zoom);
+        // The furthest it scrolls.
+        let end = tops[n] - self.room;
         let mut area = egui::ScrollArea::both().id_salt("pdf-scroll").auto_shrink(false);
         if zoom != self.zoom {
             let old = layout(self.zoom);
-            let y = self.at;
-            // Keep the same part of the same page in view.
-            let part = (y - old[self.page]) / (old[self.page + 1] - old[self.page]);
-            area = area.vertical_scroll_offset((tops[self.page] + part * (tops[self.page + 1] - tops[self.page])).max(0.0));
+            // Keep the middle of the view where it is.
+            let mid = self.at + self.room / 2.0;
+            let p = old[..n].partition_point(|t| *t <= mid).saturating_sub(1);
+            let part = (mid - old[p]) / (old[p + 1] - old[p]);
+            area = area.vertical_scroll_offset((tops[p] + part * (tops[p + 1] - tops[p]) - self.room / 2.0).min(end).max(0.0));
             self.zoom = zoom;
+            // egui still knows the size of the last frame. It would take this for a pull past the end and throw the pages back.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
         }
-        if let Some(p) = self.goto.take() { area = area.vertical_scroll_offset((tops[p] - gap).max(0.0)) }
+        if self.goto.is_some() { self.glide = self.goto.take() } else if ui.input(|i| i.pointer.any_down() || i.smooth_scroll_delta() != Vec2::ZERO) { self.glide = None }
+        if let Some(p) = self.glide {
+            let goal = (tops[p] - gap).min(end).max(0.0);
+            // A far page is not scrolled to past everything in between.
+            let from = self.at.clamp(goal - rect.height(), goal + rect.height());
+            let mut y = from + (goal - from) * step;
+            if (goal - y).abs() < 1.0 { y = goal; self.glide = None }
+            area = area.vertical_scroll_offset(y);
+        }
+        // Pages are drawn again at the new size once it stays.
+        let still = zoom == self.aim && rect.width() == self.width;
+        self.width = rect.width();
+        if !still || self.glide.is_some() { ui.ctx().request_repaint() }
         let ppp = ui.ctx().pixels_per_point();
         area.show_viewport(ui, |ui, view| {
-            self.at = view.top();
+            (self.at, self.room) = (view.top(), view.height());
             let full = vec2((widest * unit * zoom + 24.0).max(view.width()), *tops.last().unwrap());
             let (all, _) = ui.allocate_exact_size(full, Sense::hover());
             let mid = view.top() + view.height() * 0.35;
@@ -404,7 +461,7 @@ impl PdfView {
                 let have = self.tex.get(&p);
                 if let Some((_, t)) = have { ui.painter().image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE); }
                 if let Some(e) = self.failed.get(&p) { ui.painter().text(r.center_top() + vec2(0.0, 40.0), egui::Align2::CENTER_TOP, format!("This page could not be drawn: {e}"), FontId::proportional(14.0), Color32::DARK_RED); }
-                else if have.is_none_or(|h| h.0 != want) && !self.waiting.contains_key(&p) { self.waiting.insert(p, want); let _ = self.ask.send((p, want)); }
+                else if have.is_none_or(|h| h.0 != want && still) && !self.waiting.contains_key(&p) { self.waiting.insert(p, want); let _ = self.ask.send((p, want)); }
             }
             self.tex.retain(|p, _| *p + 4 >= first && *p <= last + 4);
         });
@@ -421,7 +478,7 @@ impl MediaView {
         if let Some(e) = p.error() { return hint(ui, &e) }
         if !self.started && p.opened() { self.started = true; if env.set.autoplay { p.toggle() } }
         if self.volume != env.set.volume { self.volume = env.set.volume; p.set_volume(self.volume) }
-        if p.playing() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)) }
+        if p.playing() && self.video && cfg!(target_arch = "wasm32") { ui.ctx().request_repaint() } else if p.playing() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)) }
         let (now, moving) = ui.input(|i| (i.time, i.pointer.velocity() != Vec2::ZERO || i.pointer.any_down()));
         if moving { self.moved = now }
         if !ui.ctx().egui_wants_keyboard_input() {
@@ -436,8 +493,9 @@ impl MediaView {
         }
         // In full screen the controls hide after a moment.
         let idle = full && p.playing() && now - self.moved > 2.5;
-        if idle { ui.ctx().set_cursor_icon(egui::CursorIcon::None) } else {
-            egui::Panel::bottom("player").exact_size(74.0).show(ui, |ui| {
+        if idle { ui.ctx().set_cursor_icon(egui::CursorIcon::None) }
+        {
+            egui::Panel::bottom("player").exact_size(74.0).resizable(false).show_collapsible(ui, &mut !idle, |ui| {
                 ui.add_space(6.0);
                 let (pos, len) = (p.position(), p.duration());
                 ui.horizontal(|ui| {
@@ -451,10 +509,10 @@ impl MediaView {
                     if tool(ui, false, if p.playing() { icon::PAUSE } else { icon::PLAY }, "Play or pause (Space)").clicked() { p.toggle() }
                     if tool(ui, self.looped, icon::LOOP, "Repeat").clicked() { self.looped = !self.looped; p.set_loop(self.looped) }
                     if tool(ui, false, if env.set.volume == 0.0 { icon::MUTE } else { icon::VOLUME }, "Mute").clicked() { env.set.volume = if env.set.volume == 0.0 { 0.7 } else { 0.0 } }
-                    ui.spacing_mut().slider_width = 100.0;
+                    ui.spacing_mut().slider_width = if ui.available_width() < 330.0 { 60.0 } else { 100.0 };
                     ui.add(egui::Slider::new(&mut env.set.volume, 0.0..=1.0).show_value(false).trailing_fill(true)).accessible_name("Volume");
                     egui::ComboBox::from_id_salt("rate").width(64.0).selected_text(format!("{}×", self.rate)).show_ui(ui, |ui| for r in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0] { if ui.selectable_value(&mut self.rate, r, format!("{r}×")).clicked() { p.set_rate(r) } }).response.accessible_name("Speed");
-                    ui.checkbox(&mut env.set.autoplay, "Play automatically");
+                    if ui.available_width() > 170.0 { ui.checkbox(&mut env.set.autoplay, "Play automatically"); }
                     if self.video && tool(ui, false, icon::FULL, "Full screen (F11)").clicked() { env.acts.push(Act::Fullscreen) }
                 });
             });
@@ -462,8 +520,11 @@ impl MediaView {
         let rect = ui.available_rect_before_wrap();
         let r = ui.allocate_rect(rect, Sense::click());
         ui.painter().rect_filled(rect, 0.0, if self.video { Color32::BLACK } else { theme::stage(ui.visuals().dark_mode) });
+        ui.multiply_opacity(env.new);
         if let Some(f) = p.take_frame().or_else(|| self.cover.take().map(|c| color(&c))) { match &mut self.tex { Some(t) => t.set(f, TextureOptions::LINEAR), None => self.tex = Some(ui.ctx().load_texture("video", f, TextureOptions::LINEAR)) } }
         if self.video {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(id) = p.picture() { let (w, h) = p.video_size(); let s = vec2(w as f32, h as f32); ui.painter().image(id, Rect::from_center_size(rect.center(), s * fit(s, rect.size())), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE); }
             if let Some(t) = &self.tex { let (w, h) = p.video_size(); let s = if w > 0 { vec2(w as f32, h as f32) } else { t.resolution_vec2() }; ui.painter().image(t.id(), Rect::from_center_size(rect.center(), s * fit(s, rect.size())), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE); }
             if r.double_clicked() { env.acts.push(Act::Fullscreen) } else if r.clicked() { p.toggle() }
         } else {
@@ -540,12 +601,12 @@ impl FontView {
         });
     }
 }
-pub struct ModelView { mesh: Arc<mesh::Mesh>, cam: mesh::Camera, tex: Option<(mesh::Camera, [usize; 2], TextureHandle)> }
+pub struct ModelView { pub gpu: Option<Option<gpu::Model>>, mesh: Arc<mesh::Mesh>, cam: mesh::Camera, /** Where a button turns it to. */ aim: Option<mesh::Camera>, drawn: Option<(mesh::Camera, [usize; 2])>, tex: Option<(mesh::Camera, [usize; 2], TextureHandle)> }
 impl ModelView {
-    fn ui(&mut self, ui: &mut Ui) {
+    fn ui(&mut self, ui: &mut Ui, new: f32) {
         egui::Panel::bottom("model-tools").exact_size(40.0).show(ui, |ui| ui.horizontal_centered(|ui| {
             use std::f32::consts::{FRAC_PI_2, PI};
-            for (n, yaw, pitch) in [("Perspective", 0.6, 0.45), ("Front", 0.0, 0.0), ("Right", FRAC_PI_2, 0.0), ("Back", PI, 0.0), ("Top", 0.0, FRAC_PI_2)] { if ui.button(if n == "Perspective" { "Angled" } else { n }).clicked() { self.cam = mesh::Camera { yaw, pitch, ..Default::default() } } }
+            for (n, yaw, pitch) in [("Perspective", 0.6, 0.45), ("Front", 0.0, 0.0), ("Right", FRAC_PI_2, 0.0), ("Back", PI, 0.0), ("Top", 0.0, FRAC_PI_2)] { if ui.button(if n == "Perspective" { "Angled" } else { n }).clicked() { self.aim = Some(mesh::Camera { yaw, pitch, ..Default::default() }) } }
             ui.label(RichText::new("Drag to turn · right-drag to move · wheel to zoom").color(theme::dim(ui)));
         }));
         let rect = ui.available_rect_before_wrap();
@@ -555,7 +616,29 @@ impl ModelView {
         let scale = rect.width().min(rect.height()) * 0.47 * self.cam.zoom;
         if r.dragged_by(egui::PointerButton::Primary) { self.cam.yaw -= d.x * 0.01; self.cam.pitch = (self.cam.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2) } else if r.dragged() { self.cam.pan[0] += d.x / scale; self.cam.pan[1] -= d.y / scale }
         let mut busy = r.dragged();
+        ui.multiply_opacity(new);
         if r.hovered() { let k = ui.input(|i| i.zoom_delta() * (i.smooth_scroll_delta().y / 240.0).exp()); if k != 1.0 { self.cam.zoom = (self.cam.zoom * k).clamp(0.1, 100.0); busy = true } }
+        if busy { self.aim = None }
+        if let Some(to) = self.aim {
+            let (k, c) = (theme::ease(ui.ctx()), &mut self.cam);
+            // The short way around.
+            let turn = (to.yaw - c.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            c.yaw += turn * k;
+            c.pitch += (to.pitch - c.pitch) * k;
+            c.zoom *= (to.zoom / c.zoom).powf(k);
+            for i in 0..2 { c.pan[i] += (to.pan[i] - c.pan[i]) * k }
+            if turn.abs() * (1.0 - k) < 0.002 && (to.pitch - c.pitch).abs() < 0.002 && (to.zoom / c.zoom - 1.0).abs() < 0.002 && (0..2).all(|i| (to.pan[i] - c.pan[i]).abs() < 0.002) { *c = to; self.aim = None } else { busy = true }
+        }
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        if let Some(g) = self.gpu.get_or_insert_with(|| gpu::Model::new(ui.ctx(), &self.mesh)) {
+            let k = ui.ctx().pixels_per_point();
+            let size = [(rect.width() * k).round().max(1.0) as usize, (rect.height() * k).round().max(1.0) as usize];
+            let id = match g.id { Some(id) if self.drawn == Some((self.cam, size)) => id, _ => g.draw(&self.mesh, size, self.cam) };
+            self.drawn = Some((self.cam, size));
+            if busy { ui.ctx().request_repaint() }
+            ui.painter().image(id, rect, whole, Color32::WHITE);
+            return;
+        }
         // Half resolution while moving keeps large models responsive.
         let k = ui.ctx().pixels_per_point() * if busy && self.mesh.tris.len() > 50_000 { 0.5 } else { 1.0 };
         let size = [(rect.width() * k).max(1.0) as usize, (rect.height() * k).max(1.0) as usize];
@@ -564,7 +647,7 @@ impl ModelView {
             match &mut self.tex { Some(t) => { t.2.set(img, TextureOptions::LINEAR); (t.0, t.1) = (self.cam, size) } None => self.tex = Some((self.cam, size, ui.ctx().load_texture("model", img, TextureOptions::LINEAR))) }
         }
         if busy { ui.ctx().request_repaint() }
-        ui.painter().image(self.tex.as_ref().unwrap().2.id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        ui.painter().image(self.tex.as_ref().unwrap().2.id(), rect, whole, Color32::WHITE);
     }
 }
 
@@ -596,7 +679,7 @@ impl View {
             Body::Archive(a) => { let rows = a.entries.iter().map(|e| vec![e.name.clone(), if e.dir { String::new() } else { doc::group(e.size) }, e.date.clone(), if e.dir { "Folder".into() } else if e.locked { "Locked".into() } else { doc::by_name(std::path::Path::new(&e.name)).label().into() }]).collect(); Show::Archive(a, rows, Grid::default()) }
             Body::Font { data, sample } => { let name = format!("preview{id}"); Show::Font(FontView { family: FontFamily::Name(name.as_str().into()), name, data: Some(data), sample, text: "Sphinx of black quartz, judge my vow".into(), size: 56.0 }) }
             Body::Program { icon, sections } => { let g = sections.iter().map(|_| Grid::default()).collect(); Show::Program(icon, None, sections, 0, g) }
-            Body::Model(m) => Show::Model(ModelView { mesh: m, cam: Default::default(), tex: None }),
+            Body::Model(m) => Show::Model(ModelView { gpu: None, mesh: m, cam: Default::default(), aim: None, drawn: None, tex: None }),
             Body::Database(t) => Show::Database(DbView { path: d.path.clone(), tables: t, at: 0, offset: 0, job: None, data: None, grid: Grid::default() }),
             Body::Hex(b) => Show::Hex(HexView::new(b)),
         };
@@ -614,6 +697,8 @@ impl View {
     }
     pub fn ui(&mut self, ui: &mut Ui, env: &mut Env, full: bool) {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        // These four fade in above their backdrop, by themselves.
+        if !matches!(self.show, Show::Image(_) | Show::Pdf(_) | Show::Media(_) | Show::Model(_)) { ui.multiply_opacity(env.new) }
         match &mut self.show {
             Show::Folder(v) => folder(ui, v, env),
             Show::Image(v) => v.ui(ui, env, &self.path),
@@ -622,7 +707,7 @@ impl View {
             Show::Hex(v) => v.ui(ui, env.find, env.step),
             Show::Pdf(v) => v.ui(ui, env),
             Show::Media(v) => v.ui(ui, env, full),
-            Show::Model(v) => v.ui(ui),
+            Show::Model(v) => v.ui(ui, env.new),
             Show::Font(v) => v.ui(ui),
             Show::Database(v) => v.ui(ui, env.find),
             Show::Tables(t, at, g) => {
@@ -639,8 +724,9 @@ impl View {
                     ui.heading("This PDF is locked");
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(pw).password(true).hint_text("Password").desired_width(240.0)).accessible_name("Password");
-                    if ui.memory(|m| m.focused().is_none()) { r.request_focus() }
+                    // Before asking for the focus again, which would hide that it was lost.
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if ui.memory(|m| m.focused().is_none()) { r.request_focus() }
                     if (ui.button("Unlock").clicked() || enter) && !pw.is_empty() { env.acts.push(Act::Unlock(std::mem::take(pw))) }
                 });
             }
@@ -648,7 +734,7 @@ impl View {
                 egui::Panel::top("archive-tools").show(ui, |ui| ui.horizontal(|ui| {
                     let sel = g.sel.map(|s| s.0).filter(|i| !a.entries[*i].dir);
                     if ui.add_enabled(sel.is_some(), egui::Button::new("View item")).clicked() && let Some(i) = sel { env.acts.push(Act::Extract(i)) }
-                    if ui.button("Extract all…").clicked() { env.acts.push(Act::ExtractAll) }
+                    if ui.button(if cfg!(target_arch = "wasm32") { "Unpack all" } else { "Extract all…" }).clicked() { env.acts.push(Act::ExtractAll) }
                     ui.label(RichText::new("Double-click an item to view it").color(theme::dim(ui)));
                 }));
                 if rows.is_empty() { return hint(ui, "This archive is empty") }

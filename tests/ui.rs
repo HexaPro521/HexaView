@@ -29,19 +29,25 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     i.write_to(&mut b, image::ImageFormat::Png).unwrap();
     b.into_inner()
 }
-fn app(p: Option<PathBuf>) -> H {
-    let mut h = Harness::builder().with_size(vec2(1200.0, 780.0)).with_max_steps(400).build_eframe(move |cc| { let mut a = App::new(&cc.egui_ctx, None, None); a.set.volume = 0.0; if let Some(p) = p { a.open(&cc.egui_ctx, &p) } a });
+fn app(p: Option<PathBuf>) -> H { app_at(p, 0.25) }
+/// `dt`: seconds from one frame to the next.
+fn app_at(p: Option<PathBuf>, dt: f32) -> H {
+    let mut h = Harness::builder().with_step_dt(dt).with_size(vec2(1200.0, 780.0)).with_max_steps(400).wgpu().build_eframe(move |cc| { hexaview::gpu::init(cc); let mut a = App::new(&cc.egui_ctx, None, None); a.set.volume = 0.0; hexaview::theme::set_motion(&cc.egui_ctx, false); if let Some(p) = p { a.open(&cc.egui_ctx, &p) } a });
     wait(&mut h, |a| !a.is_loading());
     h.run_steps(4);
     h
 }
 fn wait(h: &mut H, f: impl Fn(&App) -> bool) {
     let t = Instant::now();
-    loop { h.step(); if f(h.state()) { return } assert!(t.elapsed() < Duration::from_secs(20), "timed out"); std::thread::sleep(Duration::from_millis(10)) }
+    loop { h.step(); if f(h.state()) { return } assert!(t.elapsed() < patience(), "timed out"); std::thread::sleep(Duration::from_millis(10)) }
 }
 fn settle(h: &mut H) { for _ in 0..25 { h.step(); std::thread::sleep(Duration::from_millis(16)) } }
 fn open(h: &mut H, p: &Path) { let c = h.ctx.clone(); h.state_mut().open(&c, p); wait(h, |a| !a.is_loading()); h.run_steps(4) }
+/// Set this where the processor is emulated: no pictures to look at, and more time.
+fn slow() -> bool { std::env::var_os("HEXAVIEW_SLOW").is_some() }
+fn patience() -> Duration { Duration::from_secs(if slow() { 90 } else { 20 }) }
 fn shot(h: &mut H, name: &str) {
+    if slow() { return }
     let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shots");
     std::fs::create_dir_all(&d).unwrap();
     h.render().unwrap().save(d.join(format!("{name}.png"))).unwrap();
@@ -297,14 +303,15 @@ fn pdf_pages() {
     let q = p.clone();
     let Ok(doc) = std::thread::spawn(move || hexaview::sys::pdf::open(&q, "")).join().unwrap() else { panic!("cannot open") };
     let page = doc.render(0, 595).unwrap();
-    assert_eq!(page.dimensions(), (595, 842));
+    // A display scaling of, say, 180% does not hit every size exactly.
+    assert!(page.width().abs_diff(595) <= 1 && page.height().abs_diff(842) <= 2, "{:?}", page.dimensions());
     let c = page.get_pixel(150, 400).0;
     assert!(c[0].abs_diff(26) < 3 && c[1].abs_diff(153) < 3 && c[2].abs_diff(140) < 3, "{c:?}");
     let mut h = app(Some(p));
     assert!(matches!(ok(&h), Show::Pdf(_)));
     assert_eq!(detail(&h, "Pages"), "30");
     let t = Instant::now();
-    while pixels(&mut h, [26, 153, 140], 3) < 5000 { h.step(); std::thread::sleep(Duration::from_millis(30)); if t.elapsed() > Duration::from_secs(10) { shot(&mut h, "pdf"); panic!("page never appeared") } }
+    while pixels(&mut h, [26, 153, 140], 3) < 5000 { h.step(); std::thread::sleep(Duration::from_millis(30)); if t.elapsed() > patience() { shot(&mut h, "pdf"); panic!("page never appeared") } }
     shot(&mut h, "pdf");
     h.key_press(Key::End);
     h.run_steps(3);
@@ -384,11 +391,24 @@ fn fonts_programs_models() {
     shot(&mut h, "font");
     open(&mut h, Path::new(&if cfg!(windows) { format!("{win}\\System32\\notepad.exe") } else { "/bin/ls".into() }));
     assert!(matches!(ok(&h), Show::Program(..)));
-    assert!(detail(&h, "Processor").contains("64") && detail(&h, "Type") == "Program");
+    // Windows shows 32-bit programs its 32-bit Notepad under the same name.
+    let bits = if cfg!(all(windows, target_pointer_width = "32")) { "32" } else { "64" };
+    assert!(detail(&h, "Processor").contains(bits) && detail(&h, "Type") == "Program");
     shot(&mut h, "program");
     let cube = "v 0 0 0\nv 2 0 0\nv 2 2 0\nv 0 2 0\nv 0 0 2\nv 2 0 2\nv 2 2 2\nv 0 2 2\nf 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
     open(&mut h, &put(&d, "cube.obj", cube));
     assert_eq!((detail(&h, "Triangles"), detail(&h, "Volume (if closed)"), detail(&h, "Surface area")), ("12".into(), "8".into(), "24".into()));
+    let Show::Model(v) = ok(&h) else { panic!() };
+    assert!(v.gpu.as_ref().unwrap().is_some(), "not drawn by the graphics card");
+    // A cube seen at an angle: three sides, each in the shade the processor gives it too.
+    let img = h.render().unwrap();
+    let m = hexaview::mesh::obj(cube.as_bytes()).unwrap();
+    let soft = hexaview::mesh::render(&m, 600, 600, Default::default());
+    let mut shades = std::collections::HashMap::new();
+    for p in soft.pixels() { if p.a() == 255 { *shades.entry(p.to_array()).or_insert(0) += 1 } }
+    assert_eq!(shades.len(), 3);
+    img.save(Path::new(env!("CARGO_TARGET_TMPDIR")).join("cube.png")).unwrap();
+    for s in shades.keys() { let n = img.pixels().filter(|p| (0..3).all(|i| p.0[i].abs_diff(s[i]) <= 2)).count(); assert!(n > 5000, "{s:?}: {n}") }
     shot(&mut h, "model");
     h.get_by_label("Top").click();
     h.run_steps(3);
@@ -432,7 +452,8 @@ fn locked_pdf() {
     for (word, opens) in [("wrong", false), ("hexa", true)] {
         h.get_by_label("Password").type_text(word);
         h.run_steps(3);
-        h.get_by_label("Unlock").click();
+        // Both ways to confirm.
+        if opens { h.key_press(Key::Enter) } else { h.get_by_label("Unlock").click() }
         h.run_steps(3);
         wait(&mut h, |a| !a.is_loading());
         h.run_steps(3);
@@ -521,4 +542,146 @@ fn open_with_entry() {
     hexaview::sys::unregister().unwrap();
     assert!(there && text.contains("\"C:\\Some Folder\\hexaview.exe\" \"%1\"") && text.contains(".pdf") && text.contains(".png"), "{text}");
     assert!(!query().0);
+}
+/// Times the heavy drawing work. Set CARGO_PROFILE_DEV_OPT_LEVEL=3 and run:
+/// cargo test --test ui drawing_speed -- --ignored --nocapture
+#[test]
+#[ignore]
+fn drawing_speed() {
+    // A bumpy ball with a million triangles.
+    let n = 707;
+    let at = |i: usize, j: usize| { let (a, b) = (i as f32 / n as f32 * std::f32::consts::TAU, j as f32 / n as f32 * std::f32::consts::PI); let r = 1.0 + 0.05 * (a * 9.0).sin() * (b * 11.0).cos(); [r * b.sin() * a.cos(), r * b.sin() * a.sin(), r * b.cos()] };
+    let mut stl = vec![0u8; 80];
+    stl.extend(((n * n * 2) as u32).to_le_bytes());
+    for i in 0..n { for j in 0..n { for t in [[at(i, j), at(i + 1, j + 1), at(i + 1, j)], [at(i, j), at(i, j + 1), at(i + 1, j + 1)]] { stl.extend([0; 12]); for c in t.iter().flatten() { stl.extend(c.to_le_bytes()) } stl.extend([0; 2]) } } }
+    let m = hexaview::mesh::stl(&stl).unwrap();
+    let cam = |i| hexaview::mesh::Camera { yaw: i as f32, ..Default::default() };
+    let t = Instant::now();
+    for i in 0..5 { std::hint::black_box(hexaview::mesh::render(&m, 1600, 900, cam(i))); }
+    eprintln!("3D, processor: {:.1} ms a frame, {} triangles", t.elapsed().as_secs_f64() * 200.0, m.tris.len());
+    let mut h = app(Some(put(&dir("speed3d"), "ball.stl", &stl)));
+    eprintln!("graphics: {}", hexaview::gpu::describe(&h.ctx));
+    let Show::Model(v) = &mut h.state_mut().view.as_mut().unwrap().show else { panic!() };
+    let g = v.gpu.as_mut().unwrap().as_mut().expect("no graphics card");
+    g.draw(&m, [1600, 900], cam(0));
+    g.finish();
+    let t = Instant::now();
+    for i in 0..100 { g.draw(&m, [1600, 900], cam(i)); g.finish() }
+    eprintln!("3D, graphics card: {:.2} ms a frame", t.elapsed().as_secs_f64() * 10.0);
+    let v = dir("speed").join("v.mp4");
+    if !Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=3840x2160:rate=60:duration=6", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast"]).arg(&v).status().is_ok_and(|s| s.success()) { return }
+    let p = hexaview::media::Player::open(&v, Default::default(), 0.0).unwrap();
+    while !p.opened() { std::thread::sleep(Duration::from_millis(5)) }
+    p.toggle();
+    std::thread::sleep(Duration::from_millis(500));
+    let (from, t, mut got, mut size) = (p.position(), Instant::now(), 0, [0; 2]);
+    while t.elapsed() < Duration::from_secs(4) { if let Some(f) = p.take_frame() { got += 1; size = f.resolution() } std::thread::sleep(Duration::from_millis(1)) }
+    eprintln!("4K60 video: {:.1} frames/s at {size:?}, {:.2} s played in 4 s", got as f64 / 4.0, p.position() - from);
+}
+#[test]
+fn narrow_screen() {
+    let d = dir("narrow");
+    put(&d, "b.txt", "second");
+    let mut h = app(Some(put(&d, "a.txt", "first")));
+    h.set_size(eframe::egui::vec2(390.0, 780.0));
+    h.run_steps(4);
+    assert!(h.query_by_label("b.txt").is_none(), "the list covers the file");
+    h.get_by_label(&keys("File list (F9)")).click();
+    h.run_steps(4);
+    shot(&mut h, "narrow-list");
+    h.get_by_label("b.txt").click();
+    h.run_steps(3);
+    wait(&mut h, |a| !a.is_loading());
+    h.run_steps(3);
+    assert!(view(&h).path.ends_with("b.txt") && h.query_by_label("a.txt").is_none());
+    h.get_by_label("More").click();
+    h.run_steps(3);
+    h.get_by_label("View as hex").click();
+    h.run_steps(3);
+    wait(&mut h, |a| !a.is_loading());
+    assert!(matches!(view(&h).show, Show::Hex(_)));
+    shot(&mut h, "narrow-hex");
+}
+/// Every movement passes through the middle, ends where it should, and then the window rests.
+#[test]
+fn animations() {
+    let d = dir("animations");
+    let plain = |c| { let mut b = std::io::Cursor::new(vec![]); image::RgbaImage::from_pixel(2000, 1000, image::Rgba(c)).write_to(&mut b, image::ImageFormat::Png).unwrap(); b.into_inner() };
+    let (red, blue) = ([220, 30, 30], [30, 30, 220]);
+    let first = put(&d, "a.png", plain([220, 30, 30, 255]));
+    put(&d, "b.png", plain([30, 30, 220, 255]));
+    put(&d, "c.obj", "v 0 0 0\nv 2 0 0\nv 2 2 0\nf 1 2 3\n");
+    let mut h = app_at(Some(first), 1.0 / 60.0);
+    let c = h.ctx.clone();
+    hexaview::theme::set_motion(&c, true);
+    // Until nothing asks for another frame.
+    #[track_caller]
+    fn rest(h: &mut H) -> usize { for n in 0..200 { h.step(); if !h.ctx.has_requested_repaint() { return n } } panic!("never comes to rest: {}, because of {:?}", h.state().view.as_ref().map_or(String::new(), |v| v.status()), h.ctx.repaint_causes()) }
+    rest(&mut h);
+    let all = pixels(&mut h, red, 3);
+    // The next picture: the old one leaves while the new one arrives.
+    h.state_mut().go(&c, 1);
+    wait(&mut h, |a| !a.is_loading());
+    assert_eq!(pixels(&mut h, blue, 3), 0, "it did not fade in");
+    h.run_steps(5);
+    if !slow() { h.render().unwrap().save(Path::new(env!("CARGO_TARGET_TMPDIR")).join("shots/fading.png")).unwrap() }
+    let n = rest(&mut h);
+    assert!(n < 30, "{n} frames");
+    assert_eq!((pixels(&mut h, red, 3), pixels(&mut h, blue, 3)), (0, all));
+    // Zoom and turn.
+    let percent = |h: &H| view(h).status().rsplit(' ').next().unwrap().trim_end_matches('%').parse::<f32>().unwrap();
+    let fit = percent(&h);
+    h.event(eframe::egui::Event::Text("1".into()));
+    h.run_steps(3);
+    let mid = percent(&h);
+    assert!(mid > fit && mid < 100.0, "{fit} {mid}");
+    rest(&mut h);
+    assert_eq!(percent(&h), 100.0);
+    h.event(eframe::egui::Event::Text("0".into()));
+    rest(&mut h);
+    assert_eq!((percent(&h), pixels(&mut h, blue, 3)), (fit, all));
+    h.event(eframe::egui::Event::Text("r".into()));
+    h.run_steps(4);
+    if !slow() { h.render().unwrap().save(Path::new(env!("CARGO_TARGET_TMPDIR")).join("shots/turning.png")).unwrap() }
+    rest(&mut h);
+    // The file list slides away and comes back.
+    let edge = |h: &H| h.get_by_label("a.png").rect().right();
+    let wide = edge(&h);
+    h.key_press(Key::F9);
+    h.run_steps(4);
+    assert!(h.query_by_label("a.png").is_some() && edge(&h) < wide, "it did not slide");
+    rest(&mut h);
+    assert!(h.query_by_label("a.png").is_none() && !h.state().set.sidebar);
+    h.key_press(Key::F9);
+    rest(&mut h);
+    assert_eq!(edge(&h), wide);
+    // A model turns to the side that was asked for, then stays.
+    h.state_mut().go(&c, 1);
+    wait(&mut h, |a| !a.is_loading());
+    rest(&mut h);
+    h.get_by_label("Top").click();
+    assert!((4..60).contains(&rest(&mut h)));
+    // Pages scroll by, and the last one is reached.
+    open(&mut h, &put(&dir("animations-pdf"), "p.pdf", pdf(30)));
+    rest(&mut h);
+    h.key_press(Key::PageDown);
+    h.run_steps(2);
+    assert!(view(&h).status().starts_with("Page 1 "), "{}", view(&h).status());
+    rest(&mut h);
+    assert!(view(&h).status().starts_with("Page 2 "), "{}", view(&h).status());
+    h.key_press(Key::End);
+    rest(&mut h);
+    assert!(view(&h).status().starts_with("Page 30 "), "{}", view(&h).status());
+    h.get_by_label("Zoom in (Ctrl +)").click();
+    h.run_steps(3);
+    let mid = percent(&h);
+    rest(&mut h);
+    assert!(mid > 100.0 && mid < 120.0 && percent(&h) == 120.0 && view(&h).status().starts_with("Page 30 "), "{mid} {}", view(&h).status());
+    open(&mut h, &d.join("c.obj"));
+    rest(&mut h);
+    // Switched off: everything is there at once.
+    hexaview::theme::set_motion(&c, false);
+    h.state_mut().go(&c, 1);
+    wait(&mut h, |a| !a.is_loading());
+    assert_eq!(pixels(&mut h, red, 3), all);
 }

@@ -1,7 +1,7 @@
 //! Turns documents (Word, PowerPoint, OpenDocument, EPUB, HTML) into Markdown for reading.
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::HashMap;
-use std::fs::File;
+use crate::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
@@ -12,9 +12,11 @@ type Zip = zip::ZipArchive<BufReader<File>>;
 type Res<T> = Result<T, String>;
 
 fn zip(path: &Path) -> Res<Zip> { zip::ZipArchive::new(BufReader::new(File::open(path).map_err(|e| e.to_string())?)).map_err(|e| e.to_string()) }
+/// The unpacked size of the largest item, 0 if this is no ZIP file.
+pub fn largest_part(p: &Path) -> u64 { zip(p).map_or(0, |mut z| (0..z.len()).filter_map(|i| Some(z.by_index_raw(i).ok()?.size())).max().unwrap_or(0)) }
 fn bytes(z: &mut Zip, name: &str) -> Option<Vec<u8>> {
     let mut b = vec![];
-    z.by_name(name).ok()?.take(256 << 20).read_to_end(&mut b).ok()?;
+    z.by_name(name).ok()?.take(crate::doc::MAX_FILE / 4).read_to_end(&mut b).ok()?;
     Some(b)
 }
 fn text(z: &mut Zip, name: &str) -> Res<String> { bytes(z, name).map(|b| crate::doc::decode(&b).0).ok_or(format!("the document has no {name}")) }

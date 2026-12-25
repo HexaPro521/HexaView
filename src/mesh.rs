@@ -16,6 +16,8 @@ impl Mesh {
         for v in tris.iter().flatten() { for i in 0..3 { min[i] = min[i].min(v[i]); max[i] = max[i].max(v[i]) } }
         Ok(Self { tris, min, max })
     }
+    /// Half the diagonal, and the middle.
+    pub fn frame(&self) -> (f32, V) { let s = self.size(); ((dot(s, s).sqrt() / 2.0).max(1e-9), std::array::from_fn(|i| (self.min[i] + self.max[i]) / 2.0)) }
     pub fn size(&self) -> V { sub(self.max, self.min) }
     /// Enclosed volume; only meaningful for closed models.
     pub fn volume(&self) -> f64 {
@@ -63,12 +65,11 @@ pub fn obj(b: &[u8]) -> Result<Mesh, String> {
 pub struct Camera { pub yaw: f32, pub pitch: f32, pub zoom: f32, pub pan: [f32; 2] }
 impl Default for Camera { fn default() -> Self { Self { yaw: 0.6, pitch: 0.45, zoom: 1.0, pan: [0.0; 2] } } }
 
-/// Draws the model with Z up. Transparent where there is nothing.
+/// Draws the model with Z up. Transparent where there is nothing. `gpu::Model` does the same on
+/// the graphics card; this is for models that do not fit there.
 pub fn render(m: &Mesh, w: usize, h: usize, cam: Camera) -> ColorImage {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
-    let s = m.size();
-    let radius = (dot(s, s).sqrt() / 2.0).max(1e-9);
-    let mid: V = std::array::from_fn(|i| (m.min[i] + m.max[i]) / 2.0);
+    let (radius, mid) = m.frame();
     let scale = w.min(h) as f32 * 0.47 * cam.zoom;
     let ((sy, cy), (sp, cp)) = (cam.yaw.sin_cos(), cam.pitch.sin_cos());
     // Result: x and y in pixels, z growing towards the viewer.
@@ -79,13 +80,13 @@ pub fn render(m: &Mesh, w: usize, h: usize, cam: Camera) -> ColorImage {
     };
     let mut screen = vec![[[0f32; 3]; 3]; m.tris.len()];
     let part = m.tris.len().div_ceil(threads);
-    std::thread::scope(|sc| for (src, dst) in m.tris.chunks(part).zip(screen.chunks_mut(part)) {
+    crate::task::scope(|sc| for (src, dst) in m.tris.chunks(part).zip(screen.chunks_mut(part)) {
         sc.spawn(move || for (t, o) in src.iter().zip(dst) { *o = t.map(project) });
     });
     let mut pixels = vec![Color32::TRANSPARENT; w * h];
     let band = h.div_ceil(threads);
     let screen = &screen;
-    std::thread::scope(|sc| for (bi, px) in pixels.chunks_mut(band * w).enumerate() {
+    crate::task::scope(|sc| for (bi, px) in pixels.chunks_mut(band * w).enumerate() {
         sc.spawn(move || {
             let (top, rows) = (bi * band, px.len() / w);
             let mut depth = vec![f32::MIN; px.len()];

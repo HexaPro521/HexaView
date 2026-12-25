@@ -7,7 +7,22 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
     let (p, q) = (u.abs(), v.abs());
     let frame = |w: f32, h: f32, line: f32| p < w && q < h && (p > w - line || q > h - line);
     match app.name {
+        // A cube seen from a corner: three sides with gaps between them.
+        "HexaCAD" => {
+            let gap = |x: f32, y: f32| {
+                let t = u * x + v * y;
+                t > -0.05 && (u * y - v * x).abs() < 0.045
+            };
+            p < 0.52 && p * 0.577 + q < 0.6 && !gap(0.0, 1.0) && !gap(-0.866, -0.5) && !gap(0.866, -0.5)
+        }
         "HexaGrid" => frame(0.48, 0.42, 0.08) || (p < 0.48 && (v + 0.14).abs() < 0.04) || (q < 0.42 && (u + 0.14).abs() < 0.04) || (p < 0.48 && (v - 0.14).abs() < 0.04),
+        // A star with four long points.
+        "HexaAI" => p.sqrt() + q.sqrt() < 0.76 || ((u - 0.34).abs().sqrt() + (v + 0.34).abs().sqrt() < 0.42),
+        // Three small hexagons, for the apps it holds.
+        "HexaHub" => [(-0.27, 0.16), (0.27, 0.16), (0.0, -0.31)].iter().any(|(x, y)| {
+            let (p, q) = ((u - x).abs(), (v - y).abs());
+            p < 0.235 && p * 0.5 + q * 0.866 < 0.235
+        }),
         "HexaMusic" => {
             let i = (u + 0.55) / 0.22;
             (0.0..5.0).contains(&i) && i.fract() < 0.58 && q < [0.2, 0.42, 0.55, 0.32, 0.16][i as usize]

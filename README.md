@@ -41,7 +41,7 @@ The **...** menu can add HexaView to the "Open with" list on Windows and Linux; 
 
 ## In the browser
 
-The same program, compiled to WebAssembly: <https://hexaview.netlify.app>. It runs entirely in the page.
+The same program, compiled to WebAssembly: <https://hexapro521.github.io/HexaView/>. It runs entirely in the page.
 Files are read by the page itself and never uploaded, and the site's security policy forbids the page to talk to any
 other server. It differs from the app in this:
 
@@ -53,8 +53,8 @@ other server. It differs from the app in this:
 
 To update the site (what the build needs is listed in the script):
 
-    .\build-web.ps1
-    netlify deploy --prod --no-build
+    ..\release.ps1 HexaView -For web
+    ..\release.ps1 HexaView -Site
 
 ## Graphics
 

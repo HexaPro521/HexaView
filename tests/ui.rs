@@ -23,6 +23,23 @@ fn zip(d: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     z.finish().unwrap();
     p
 }
+#[test]
+fn slideshow_shows_every_picture_and_ends() {
+    let d = dir("slides");
+    let a = put(&d, "a.png", png(60, 40));
+    put(&d, "b.txt", "not a picture");
+    let c = put(&d, "c.png", png(40, 60));
+    let mut h = app(Some(a.clone()));
+    h.key_press(Key::F8);
+    h.run_steps(2);
+    wait(&mut h, |s| s.view.as_ref().unwrap().path == c);
+    wait(&mut h, |s| s.view.as_ref().unwrap().path == a);
+    // Escape ends it, and the picture stays.
+    h.key_press(Key::Escape);
+    h.run_steps(60);
+    assert_eq!(view(&h).path, a);
+    assert!(!h.state().is_loading());
+}
 fn png(w: u32, h: u32) -> Vec<u8> {
     let i = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 255 / w) as u8, (y * 255 / h) as u8, 140, if x > w / 2 && y > h / 2 { 120 } else { 255 }]));
     let mut b = std::io::Cursor::new(vec![]);

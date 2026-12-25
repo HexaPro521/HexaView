@@ -37,6 +37,10 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
             let hill = |x: f32, top: f32| v < 0.38 && v > top && (u - x).abs() < (v - top) * 0.8;
             hill(-0.14, -0.16) || hill(0.24, 0.06) || (u - 0.26).hypot(v + 0.28) < 0.13
         }
+        // A ball on a slope.
+        "HexaSim" => {
+            (p < 0.54 && v > u * 0.62 + 0.12 && v < 0.46) || (u - 0.02).hypot(v + 0.17) < 0.2
+        }
         "HexaSlides" => {
             let y = v + 0.1;
             let board = p < 0.5 && y.abs() < 0.34 && (p > 0.42 || y.abs() > 0.26);

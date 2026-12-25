@@ -9,8 +9,8 @@ use std::sync::mpsc;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
-pub struct Settings { pub dark: bool, pub wrap: bool, pub sidebar: bool, pub details: bool, pub autoplay: bool, pub volume: f64, pub recent: Vec<PathBuf>, /** None: as the system is set. */ pub motion: Option<bool> }
-impl Default for Settings { fn default() -> Self { Self { dark: true, wrap: true, sidebar: true, details: false, autoplay: true, volume: 0.7, recent: vec![], motion: None } } }
+pub struct Settings { pub dark: bool, pub wrap: bool, pub sidebar: bool, pub details: bool, pub autoplay: bool, pub volume: f64, pub slide_seconds: u32, pub recent: Vec<PathBuf>, /** None: as the system is set. */ pub motion: Option<bool> }
+impl Default for Settings { fn default() -> Self { Self { dark: true, wrap: true, sidebar: true, details: false, autoplay: true, volume: 0.7, slide_seconds: 5, recent: vec![], motion: None } } }
 
 struct Loading { path: PathBuf, mode: Mode, since: f64, back: bool, rx: mpsc::Receiver<Result<View, String>> }
 enum Job { Extracted(Result<PathBuf, String>), Unpacked(Result<PathBuf, String>), Hash(PathBuf, Result<String, String>) }
@@ -39,6 +39,8 @@ pub struct App {
     hash: Option<(PathBuf, String)>,
     help: bool,
     full: bool,
+    /// When the next picture of the slideshow is due. Negative until the current one has arrived.
+    slides: Option<f64>,
     temp: PathBuf,
     title: String,
     /// How long the current view has been there, for its fade. And which way it came from: -1, 0 or 1.
@@ -68,7 +70,7 @@ const HEX: KeyboardShortcut = key(if cfg!(target_os = "macos") { Modifiers::COMM
 const NEXT: KeyboardShortcut = key(Modifiers::COMMAND, Key::ArrowRight);
 const PREV: KeyboardShortcut = key(Modifiers::COMMAND, Key::ArrowLeft);
 const BACK: KeyboardShortcut = key(Modifiers::ALT, Key::ArrowLeft);
-const HELP: &[(&str, &str)] = &[("Ctrl+O", "Open a file"), ("Ctrl+Shift+O", "Open a folder"), ("Ctrl+→ / Ctrl+←", "Next or previous file in the folder"), ("Alt+←", "Back"), ("Ctrl+F", "Find or filter"), ("Enter / Shift+Enter", "Next or previous match"), ("Ctrl+H", "Hex view on or off"), ("F4", "Details"), ("F5", "Reload"), ("F9", "File list"), ("F11", "Full screen"), ("+  -  0  1  R", "Pictures: zoom, fit, actual size, rotate"), ("Space, arrows", "Media: play, seek, volume")];
+const HELP: &[(&str, &str)] = &[("Ctrl+O", "Open a file"), ("Ctrl+Shift+O", "Open a folder"), ("Ctrl+→ / Ctrl+←", "Next or previous file in the folder"), ("Alt+←", "Back"), ("Ctrl+F", "Find or filter"), ("Enter / Shift+Enter", "Next or previous match"), ("Ctrl+H", "Hex view on or off"), ("F4", "Details"), ("F5", "Reload"), ("F9", "File list"), ("F8", "Slideshow of the pictures in the folder"), ("F11", "Full screen"), ("+  -  0  1  R", "Pictures: zoom, fit, actual size, rotate"), ("Space, arrows", "Media: play, seek, volume")];
 
 impl App {
     pub fn new(ctx: &egui::Context, data_dir: Option<PathBuf>, file: Option<PathBuf>) -> Self {
@@ -85,7 +87,7 @@ impl App {
         let temp = PathBuf::from("/.unpacked");
         #[cfg(not(target_arch = "wasm32"))]
         let temp = std::env::temp_dir().join(format!("HexaView-{}", std::process::id()));
-        let mut a = Self { saved: set.clone(), set, data_dir, view: None, mode: Mode::Auto, loading: None, error: None, dir: PathBuf::new(), files: vec![], filter: String::new(), reveal: false, side_at: 0.0, back: vec![], find: None, focus_find: false, step: 0, toast: None, thumbs: Thumbs::new(ctx), jobs: mpsc::channel(), busy: None, hash: None, help: false, full: false, temp, title: String::new(), age: -1.0, side: 0.0, note: String::new(), drawer: false, #[cfg(target_arch = "wasm32")] screen: egui::Rect::NOTHING };
+        let mut a = Self { saved: set.clone(), set, data_dir, view: None, mode: Mode::Auto, loading: None, error: None, dir: PathBuf::new(), files: vec![], filter: String::new(), reveal: false, side_at: 0.0, back: vec![], find: None, focus_find: false, step: 0, toast: None, thumbs: Thumbs::new(ctx), jobs: mpsc::channel(), busy: None, hash: None, help: false, full: false, slides: None, temp, title: String::new(), age: -1.0, side: 0.0, note: String::new(), drawer: false, #[cfg(target_arch = "wasm32")] screen: egui::Rect::NOTHING };
         if let Some(f) = file { a.open(ctx, &f) }
         a
     }
@@ -172,6 +174,35 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.full))
     }
 
+    /// The pictures of the folder, in its order.
+    fn pictures(&self) -> Vec<PathBuf> { self.files.iter().filter(|f| f.kind == Kind::Image).map(|f| f.path.clone()).collect() }
+    pub fn slideshow(&mut self, ctx: &egui::Context) {
+        if self.slides.take().is_some() { if self.full { self.full_screen(ctx) } return }
+        let all = self.pictures();
+        let Some(first) = all.first() else { return self.say(ctx, "There are no pictures in this folder") };
+        if !self.current().is_some_and(|p| all.iter().any(|a| a == p)) { self.load(ctx, first, Mode::Auto, "", false) }
+        self.slides = Some(-1.0);
+        if !self.full { self.full_screen(ctx) }
+        let s = self.set.slide_seconds;
+        self.say(ctx, format!("A new picture every {s} seconds. Esc stops."));
+    }
+    fn slide(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.slides else { return };
+        if !self.full { self.slides = None; return }
+        if self.loading.is_some() { self.slides = Some(-1.0); return }
+        let now = ctx.input(|i| i.time);
+        if due < 0.0 { self.slides = Some(now + self.set.slide_seconds as f64) }
+        else if now >= due {
+            let all = self.pictures();
+            let at = self.current().and_then(|c| all.iter().position(|p| p == c));
+            let next = all.get(at.map_or(0, |i| (i + 1) % all.len().max(1))).cloned();
+            self.slides = Some(-1.0);
+            // A single picture simply stays.
+            if let Some(p) = next && Some(p.as_path()) != self.current() { self.load(ctx, &p, Mode::Auto, "", true); self.side = 1.0 }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((self.slides.unwrap_or(now) - now).max(0.02)));
+    }
+
     fn keys(&mut self, ctx: &egui::Context) {
         let hit = |s: &KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(s));
         let plain = |k| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
@@ -184,6 +215,7 @@ impl App {
         // In a browser, F5 loads the page again.
         if cfg!(not(target_arch = "wasm32")) && plain(Key::F5) { let m = self.mode; self.thumbs.clear(); self.set_mode(ctx, m) }
         if plain(Key::F9) { self.set.sidebar = !self.set.sidebar }
+        if plain(Key::F8) { self.slideshow(ctx) }
         if plain(Key::F11) { self.full_screen(ctx) }
         if ctx.input(|i| i.key_pressed(Key::Escape)) { if self.help { self.help = false } else if self.find.is_some() { self.find = None } else if self.full { self.full_screen(ctx) } }
         if !ctx.egui_wants_keyboard_input() {
@@ -258,6 +290,9 @@ impl App {
                 if let Some(Show::Text(t)) = self.view.as_ref().map(|v| &v.show) && ui.button("Copy all text").clicked() { ui.copy_text(t.text.to_string()) }
                 ui.separator();
             }
+            if ui.add_enabled(self.files.iter().any(|f| f.kind == Kind::Image), egui::Button::new("Slideshow (F8)")).clicked() { self.slideshow(&ctx); ui.close() }
+            ui.menu_button("Slideshow speed", |ui| for s in [3, 5, 10, 30] { if ui.radio(self.set.slide_seconds == s, format!("{s} seconds")).clicked() { self.set.slide_seconds = s } });
+            ui.separator();
             ui.checkbox(&mut self.set.wrap, "Wrap long lines");
             let mut on = theme::motion(&ctx) > 0.0;
             if ui.checkbox(&mut on, "Animations").changed() { self.set.motion = Some(on); theme::set_motion(&ctx, on) }
@@ -478,6 +513,7 @@ impl eframe::App for App {
         self.arrive(&ctx);
         self.finish(&ctx);
         self.keys(&ctx);
+        self.slide(&ctx);
         #[cfg(target_os = "macos")]
         if let Some(p) = crate::mac::opened(&ctx) { self.open(&ctx, &p) }
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) { self.open(&ctx, &p) }

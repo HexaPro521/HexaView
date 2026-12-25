@@ -36,7 +36,7 @@ The macOS app is not notarized by Apple: the first time, allow it under System S
 | Other | TTF/OTF fonts, STL/OBJ models, EXE/DLL, ELF and Mach-O programs | Glyphs, 3D view, imports and exports |
 | Everything else | | Hex, with search and a value inspector |
 
-The type is decided by content first and name second. Any file can also be shown as text or hex.
+F8 shows the pictures of a folder as a slideshow. The type is decided by content first and name second. Any file can also be shown as text or hex.
 The **...** menu can add HexaView to the "Open with" list on Windows and Linux; on macOS it is there once installed. Default apps are not changed.
 
 ## In the browser

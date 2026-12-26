@@ -15,6 +15,12 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
             };
             p < 0.52 && p * 0.577 + q < 0.6 && !gap(0.0, 1.0) && !gap(-0.866, -0.5) && !gap(0.866, -0.5)
         }
+        // Three questions, the first one answered.
+        "HexaForms" => [-0.32f32, 0.0, 0.32].iter().enumerate().any(|(i, y)| {
+            let (x, y) = ((u + 0.32).abs(), (v - y).abs());
+            let line = u > -0.1 && u < 0.5 && y < 0.05;
+            line || (x < 0.12 && y < 0.12 && (i == 0 || x > 0.055 || y > 0.055))
+        }),
         // The buttons of a game controller.
         "HexaGames" => {
             let (x, y) = ((u + 0.24).abs(), q);

@@ -26,6 +26,8 @@ const fn app(name: &'static str, ext: &'static str, old_ext: &'static [&'static 
 }
 
 pub const CAD: App = app("HexaCAD", "hexacad", &[], [0xB4D2F2, 0x35506E, 0x9CC5EE, 0x2F5D8A]);
+/// Questions, answers and what they add up to.
+pub const FORMS: App = app("HexaForms", "hexaforms", &[], [0xFFB4A2, 0xB4234A, 0xFF8FA3, 0xA61E42]);
 pub const GAMES: App = app("HexaGames", "", &[], [0x67E8F9, 0xC026D3, 0xE879F9, 0xA21CAF]);
 pub const GRID: App = app("HexaGrid", "hexagrid", &["hexa"], [0x9BDB2F, 0x15803D, 0x4ADE80, 0x15733A]);
 /// Starts the others. Silver, so that their colours stand out.
@@ -45,7 +47,7 @@ pub const VIEW: App = app("HexaView", "", &[], [0x35D9C2, 0x0F5F6E, 0x2DD4BF, 0x
 /// Not built from this look, but HexaHub shows it next to the others.
 pub const AI: App = app("HexaAI", "", &[], [0x8FE3FF, 0x2446B8, 0x6AA8FF, 0x2446B8]);
 
-pub const ALL: [&App; 12] = [&CAD, &GAMES, &GRID, &HUB, &MUSIC, &NOTES, &PHOTO, &SIM, &SLIDES, &TYPES, &VIDEO, &VIEW];
+pub const ALL: [&App; 13] = [&CAD, &FORMS, &GAMES, &GRID, &HUB, &MUSIC, &NOTES, &PHOTO, &SIM, &SLIDES, &TYPES, &VIDEO, &VIEW];
 
 impl App {
     /// Whether an extension names the app's own kind of file, in its current or an earlier form.

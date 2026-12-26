@@ -151,6 +151,63 @@ pub fn touch(ctx: &Context, on: bool) {
     });
 }
 
+/// Whether the window is as narrow as a phone. Apps then show one thing at a time.
+pub fn narrow(ctx: &Context) -> bool {
+    ctx.content_rect().width() < 620.0
+}
+
+/// Makes room for fingers once the screen is touched or as narrow as a phone. Call it with each picture.
+pub fn follow_touch(ctx: &Context) {
+    let id = egui::Id::unique("hexa-touch");
+    let was = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let on = was || narrow(ctx) || ctx.input(|i| i.any_touches());
+    if on != was {
+        ctx.data_mut(|d| d.insert_temp(id, on));
+        touch(ctx, on);
+    }
+}
+
+/// Whether fingers are used, see [`follow_touch`].
+pub fn touched(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("hexa-touch"))).unwrap_or(false)
+}
+
+/// The width of a dialog: `wide`, or what fits on a phone.
+pub fn fit(ctx: &Context, wide: f32) -> f32 {
+    wide.min(ctx.content_rect().width() - 48.0)
+}
+
+/// One line of tools that can be swiped sideways when it does not fit.
+pub fn swipe<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::ScrollArea::horizontal()
+        .id_salt(id)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| ui.horizontal(add).inner)
+        .inner
+}
+
+/// The names along the bottom of a phone screen, of which one is open.
+pub fn pages<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) {
+    let w = ui.available_width() / all.len() as f32;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (t, name) in all {
+            let on = *now == *t;
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), egui::Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *name));
+            let v = ui.visuals();
+            if on {
+                ui.painter().rect_filled(r.shrink2(vec2(3.0, 4.0)), 6.0, v.selection.bg_fill);
+            }
+            let c = if on { v.text_color() } else { v.weak_text_color() };
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(13.5), c);
+            if resp.clicked() {
+                *now = *t;
+            }
+        }
+    });
+}
+
 /// Turns the movement of menus, tooltips and scrolling on or off.
 pub fn motion(ctx: &Context, on: bool) {
     ctx.all_styles_mut(|s| {

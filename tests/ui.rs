@@ -216,6 +216,16 @@ fn documents() {
     open(&mut h, &docx);
     settle(&mut h);
     shot(&mut h, "docx");
+    let words = hexaview::views::plain(&m);
+    assert!(words.contains("Plain bold *site\n") && words.contains("Report") && !words.contains("example.com"), "{words}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    h.event(eframe::egui::Event::Text("BOLD *".into()));
+    h.run_steps(4);
+    shot(&mut h, "docx-find");
+    assert_eq!(h.state().view.as_ref().unwrap().found(), Some((1, 1)));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
     assert!(pixels(&mut h, PINK, 20) > 100, "picture in Word");
     let pptx = zip(&d, "deck.pptx", &[
         ("ppt/presentation.xml", br#"<p xmlns:r="r"><sldIdLst><sldId id="256" r:id="rId9"/></sldIdLst></p>"#),

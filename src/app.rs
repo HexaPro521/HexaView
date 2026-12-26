@@ -86,7 +86,11 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let temp = PathBuf::from("/.unpacked");
         #[cfg(not(target_arch = "wasm32"))]
-        let temp = std::env::temp_dir().join(format!("HexaView-{}", std::process::id()));
+        let temp = {
+            // Each window has its own, as it is deleted with the window. The tests open several at once.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            std::env::temp_dir().join(format!("HexaView-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+        };
         let mut a = Self { saved: set.clone(), set, data_dir, view: None, mode: Mode::Auto, loading: None, error: None, dir: PathBuf::new(), files: vec![], filter: String::new(), reveal: false, side_at: 0.0, back: vec![], find: None, focus_find: false, step: 0, toast: None, thumbs: Thumbs::new(ctx), jobs: mpsc::channel(), busy: None, hash: None, help: false, full: false, slides: None, temp, title: String::new(), age: -1.0, side: 0.0, note: String::new(), drawer: false, #[cfg(target_arch = "wasm32")] screen: egui::Rect::NOTHING };
         if let Some(f) = file { a.open(ctx, &f) }
         a

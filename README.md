@@ -36,6 +36,7 @@ The macOS app is not notarized by Apple: the first time, allow it under System S
 | Other | TTF/OTF fonts, STL/OBJ models, EXE/DLL, ELF and Mach-O programs | Glyphs, 3D view, imports and exports |
 | Everything else | | Hex, with search and a value inspector |
 
+Find (Ctrl+F) works in text, tables and documents such as DOCX, PPTX and EPUB; matches there are shown in their plain text.
 F8 shows the pictures of a folder as a slideshow. The type is decided by content first and name second. Any file can also be shown as text or hex.
 The **...** menu can add HexaView to the "Open with" list on Windows and Linux; on macOS it is there once installed. Default apps are not changed.
 
@@ -85,7 +86,7 @@ overwritten. Documents cannot load anything from the network or run scripts.
 ## Known limits
 
 - Word, PowerPoint and similar files show text, tables and pictures, not the original page layout.
-- No find inside PDF and Office documents. Old DOC and PPT files open as hex.
+- No find inside PDF files. Old DOC and PPT files open as hex.
 - Text beyond 64 MB and tables beyond 500,000 rows are cut, with a notice. Hex has no limit.
 - Linux and macOS draw PDFs with a built-in renderer; rare effects can look different.
 - On Linux with Wayland, dropping files on the window does not work. Use Open or the file list.
@@ -118,3 +119,8 @@ are left in `target/tmp/shots`. Settings live in `%LOCALAPPDATA%\HexaView`,
 They go to `Releases\HexaView\<version>` there, as `HexaView-<version>-<system>`, with their checksums.
 The look (colours, fonts, the gradient, icons) is shared too: change it in `Shared\hexa-ui`, then run
 `Shared\sync.ps1`, which updates the copy in `vendor/hexa-ui`.
+
+## Phones
+
+It works by touch on Android (the `.apk` of a release) and on iPhones and iPads (open the website and choose
+**Share > Add to Home Screen**).

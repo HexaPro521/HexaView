@@ -540,11 +540,38 @@ impl MediaView {
 }
 
 // ---------------------------------------------------------------- the rest
-pub struct RichView { md: String, cache: egui_commonmark::CommonMarkCache, pub source: Option<TextView>, pub show_source: bool, id: u64, pictures: Vec<String> }
+pub struct RichView { md: String, cache: egui_commonmark::CommonMarkCache, pub source: Option<TextView>, /** The words of documents without a readable source, for finding. */ pub words: Option<TextView>, pub show_source: bool, id: u64, pictures: Vec<String> }
+/// Markdown without its signs.
+pub fn plain(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    for line in md.lines() {
+        let line = line.trim_start_matches('#').trim_start_matches("> ");
+        // The line below the head of a table.
+        if line.starts_with('|') && line.chars().all(|c| "|-: ".contains(c)) { continue }
+        let mut c = line.char_indices().peekable();
+        while let Some((i, ch)) = c.next() {
+            match ch {
+                '\\' if c.peek().is_some_and(|n| n.1.is_ascii_punctuation()) => out.push(c.next().unwrap().1),
+                '*' | '`' => {}
+                '!' if c.peek().is_some_and(|n| n.1 == '[') => {}
+                '[' => {}
+                // The address of a link.
+                ']' if line[i..].starts_with("](") => {
+                    let end = if line[i..].starts_with("](<") { line[i..].find(">)").map(|e| i + e + 2) } else { line[i..].find(')').map(|e| i + e + 1) };
+                    if let Some(end) = end { while c.peek().is_some_and(|n| n.0 < end) { c.next(); } }
+                }
+                ']' => {}
+                _ => out.push(ch),
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
 impl RichView {
     fn ui(&mut self, ui: &mut Ui, env: &mut Env) {
-        let searching = !env.find.is_empty() && self.source.is_some();
-        if let Some(s) = &mut self.source && (self.show_source || searching) { return s.ui(ui, env.set.wrap, env.find, env.step) }
+        let searching = !env.find.is_empty();
+        if let Some(s) = self.source.as_mut().or(self.words.as_mut().filter(|_| searching)) && (self.show_source || searching) { return s.ui(ui, env.set.wrap, env.find, env.step) }
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
         if self.md.trim().is_empty() { return hint(ui, "There is no text in this document") }
@@ -670,7 +697,8 @@ impl View {
             Body::Text { text, syntax } => Show::Text(TextView::new(text, &syntax, dark, ctx)),
             Body::Rich { md, assets, source } => {
                 let pictures = assets.into_iter().map(|(n, b)| { let u = format!("bytes://doc{id}/{n}"); ctx.include_bytes(u.clone(), b); u }).collect();
-                Show::Rich(Box::new(RichView { md, cache: Default::default(), source: source.map(|(t, s)| TextView::new(t, &s, dark, ctx)), show_source: false, id, pictures }))
+                let words = source.is_none().then(|| TextView::new(std::sync::Arc::new(plain(&md)), "", dark, ctx));
+                Show::Rich(Box::new(RichView { md, words, cache: Default::default(), source: source.map(|(t, s)| TextView::new(t, &s, dark, ctx)), show_source: false, id, pictures }))
             }
             Body::Tables(t) => { let g = t.iter().map(|_| Grid::default()).collect(); Show::Tables(t, 0, g) }
             Body::Pdf(p) => Show::Pdf(PdfView::new(p, ctx)),
@@ -780,8 +808,8 @@ impl View {
     }
     /// How many matches there are and which one is current, if this view counts them.
     pub fn found(&self) -> Option<(usize, usize)> {
-        let t = match &self.show { Show::Text(t) => t, Show::Rich(r) => r.source.as_ref()?, _ => return None };
+        let t = match &self.show { Show::Text(t) => t, Show::Rich(r) => r.source.as_ref().or(r.words.as_ref())?, _ => return None };
         Some((if t.matches() == 0 { 0 } else { t.current + 1 }, t.matches()))
     }
-    pub fn can_find(&self) -> bool { match &self.show { Show::Rich(r) => r.source.is_some(), Show::Text(_) | Show::Hex(_) | Show::Tables(..) | Show::Archive(..) | Show::Program(..) | Show::Database(_) | Show::Folder(_) => true, _ => false } }
+    pub fn can_find(&self) -> bool { match &self.show { Show::Rich(_) | Show::Text(_) | Show::Hex(_) | Show::Tables(..) | Show::Archive(..) | Show::Program(..) | Show::Database(_) | Show::Folder(_) => true, _ => false } }
 }

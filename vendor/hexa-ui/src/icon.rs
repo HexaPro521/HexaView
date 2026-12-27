@@ -64,6 +64,12 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
             let board = p < 0.5 && y.abs() < 0.34 && (p > 0.42 || y.abs() > 0.26);
             board || (p < 0.045 && v > 0.2 && v < 0.5) || (p < 0.24 && (v - 0.48).abs() < 0.04)
         }
+        // A television with two aerials.
+        "HexaTV" => {
+            let (y, w) = (v - 0.12, 0.5);
+            let set = p < w && y.abs() < 0.34 && !(p < w - 0.09 && y.abs() < 0.25);
+            set || (v < -0.2 && v > -0.52 && (p - (-0.2 - v) * 0.8).abs() < 0.05)
+        }
         "HexaTypes" => (p < 0.06 && q < 0.44) || (p < 0.22 && q > 0.37 && q < 0.47),
         "HexaVideo" => u > -0.28 && u < 0.46 && q < (0.46 - u) * 0.6,
         "HexaView" => {

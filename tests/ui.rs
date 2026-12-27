@@ -323,6 +323,29 @@ fn archives() {
     }
 }
 #[test]
+fn pdf_goes_on_where_it_stopped() {
+    let d = dir("pdf-again");
+    let (p, q) = (put(&d, "long.pdf", pdf(30)), put(&d, "other.pdf", pdf(3)));
+    let mut h = app(Some(p.clone()));
+    ok(&h);
+    h.key_press(Key::End);
+    h.run_steps(3);
+    assert!(view(&h).status().starts_with("Page 30 of 30"));
+    open(&mut h, &q);
+    assert!(view(&h).status().starts_with("Page 1 of 3"));
+    open(&mut h, &p);
+    settle(&mut h);
+    assert!(view(&h).status().starts_with("Page 30 of 30"), "{}", view(&h).status());
+    // Back at the start, there is nothing to remember.
+    h.key_press(Key::Home);
+    h.run_steps(3);
+    open(&mut h, &q);
+    open(&mut h, &p);
+    settle(&mut h);
+    assert!(view(&h).status().starts_with("Page 1 of 30"));
+}
+
+#[test]
 fn pdf_pages() {
     let d = dir("pdf");
     let p = put(&d, "a.pdf", pdf(30));

@@ -367,8 +367,14 @@ impl DbView {
 
 // ---------------------------------------------------------------- PDF
 type Rendered = (usize, u32, Result<ColorImage, String>);
-pub struct PdfView { sizes: Vec<[f32; 2]>, ask: task::Queue<(usize, u32)>, got: mpsc::Receiver<Rendered>, waiting: HashMap<usize, u32>, tex: HashMap<usize, (u32, TextureHandle)>, failed: HashMap<usize, String>, zoom: f32, /** The zoom and page it is moving to. */ aim: f32, glide: Option<usize>, width: f32, room: f32, page: usize, goto: Option<usize>, field: String, at: f32 }
+pub struct PdfView { sizes: Vec<[f32; 2]>, ask: task::Queue<(usize, u32)>, got: mpsc::Receiver<Rendered>, waiting: HashMap<usize, u32>, tex: HashMap<usize, (u32, TextureHandle)>, failed: HashMap<usize, String>, zoom: f32, /** The zoom and page it is moving to. */ aim: f32, glide: Option<usize>, width: f32, room: f32, pub page: usize, goto: Option<usize>, field: String, at: f32 }
 impl PdfView {
+    /// Begins at a page, if there is such a page.
+    pub fn start(&mut self, page: usize) -> bool {
+        let ok = page > 0 && page < self.sizes.len();
+        if ok { self.goto = Some(page) }
+        ok
+    }
     fn new(pdf: sys::pdf::Pdf, ctx: &egui::Context) -> Self {
         let (tx, got) = mpsc::channel();
         let (sizes, ctx) = (pdf.sizes.clone(), ctx.clone());
@@ -427,6 +433,13 @@ impl PdfView {
             area = area.vertical_scroll_offset((tops[p] + part * (tops[p + 1] - tops[p]) - self.room / 2.0).min(end).max(0.0));
             self.zoom = zoom;
             // egui still knows the size of the last frame. It would take this for a pull past the end and throw the pages back.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+        }
+        if self.width == 0.0 {
+            // egui still knows where the file before this one was scrolled to.
+            let y = (tops[self.goto.take().unwrap_or(0)] - gap).min(tops[n] - rect.height()).max(0.0);
+            area = area.scroll_offset(vec2(0.0, y));
+            // As above: it also still knows how long that file was.
             ui.spacing_mut().scroll.kinetic.rubber_band = false;
         }
         if self.goto.is_some() { self.glide = self.goto.take() } else if ui.input(|i| i.pointer.any_down() || i.smooth_scroll_delta() != Vec2::ZERO) { self.glide = None }

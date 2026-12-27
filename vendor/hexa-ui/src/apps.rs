@@ -35,6 +35,10 @@ pub const HUB: App = app("HexaHub", "", &[], [0xD4D4D8, 0x3F3F46, 0xD4D4D8, 0x52
 pub const MUSIC: App = app("HexaMusic", "hexamusic", &["hexa"], [0xF98BC5, 0xBE185D, 0xF472B6, 0xB3165A]);
 pub const NOTES: App = app("HexaNotes", "hexanotes", &[], [0xFAC02E, 0xB45309, 0xFBBF24, 0x8A5300]);
 pub const PHOTO: App = app("HexaPhoto", "hexaphoto", &["hexa"], [0x4CCBF8, 0x0369A1, 0x38BDF8, 0x03619A]);
+/// Edits PDF files.
+pub const PDF: App = app("HexaPDF", "", &[], [0xF4E9EA, 0xB3123A, 0xFF9DAB, 0xB3123A]);
+/// Games for several people, over a relay.
+pub const PLAY: App = app("HexaPlay", "", &[], [0xFFC977, 0x7C2BD9, 0xFFB77A, 0x7C2BD9]);
 /// Physics to play with.
 pub const SIM: App = app("HexaSim", "hexasim", &[], [0xF5E663, 0x0E8A5F, 0xD9E45A, 0x4D6B0A]);
 pub const SLIDES: App = app("HexaSlides", "hexaslides", &["hexa"], [0xFDA04B, 0xC81E1E, 0xFB8C4B, 0xB32D12]);
@@ -47,7 +51,7 @@ pub const VIEW: App = app("HexaView", "", &[], [0x35D9C2, 0x0F5F6E, 0x2DD4BF, 0x
 /// Not built from this look, but HexaHub shows it next to the others.
 pub const AI: App = app("HexaAI", "", &[], [0x8FE3FF, 0x2446B8, 0x6AA8FF, 0x2446B8]);
 
-pub const ALL: [&App; 13] = [&CAD, &FORMS, &GAMES, &GRID, &HUB, &MUSIC, &NOTES, &PHOTO, &SIM, &SLIDES, &TYPES, &VIDEO, &VIEW];
+pub const ALL: [&App; 15] = [&CAD, &FORMS, &GAMES, &GRID, &HUB, &MUSIC, &NOTES, &PDF, &PHOTO, &PLAY, &SIM, &SLIDES, &TYPES, &VIDEO, &VIEW];
 
 impl App {
     /// Whether an extension names the app's own kind of file, in its current or an earlier form.

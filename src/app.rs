@@ -9,8 +9,8 @@ use std::sync::mpsc;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
-pub struct Settings { pub dark: bool, pub wrap: bool, pub sidebar: bool, pub details: bool, pub autoplay: bool, pub volume: f64, pub slide_seconds: u32, pub recent: Vec<PathBuf>, /** None: as the system is set. */ pub motion: Option<bool> }
-impl Default for Settings { fn default() -> Self { Self { dark: true, wrap: true, sidebar: true, details: false, autoplay: true, volume: 0.7, slide_seconds: 5, recent: vec![], motion: None } } }
+pub struct Settings { pub dark: bool, pub wrap: bool, pub sidebar: bool, pub details: bool, pub autoplay: bool, pub volume: f64, pub slide_seconds: u32, pub recent: Vec<PathBuf>, /** Where reading stopped in PDF files, the last one first. */ pub pages: Vec<(PathBuf, usize)>, /** None: as the system is set. */ pub motion: Option<bool> }
+impl Default for Settings { fn default() -> Self { Self { dark: true, wrap: true, sidebar: true, details: false, autoplay: true, volume: 0.7, slide_seconds: 5, recent: vec![], pages: vec![], motion: None } } }
 
 struct Loading { path: PathBuf, mode: Mode, since: f64, back: bool, rx: mpsc::Receiver<Result<View, String>> }
 enum Job { Extracted(Result<PathBuf, String>), Unpacked(Result<PathBuf, String>), Hash(PathBuf, Result<String, String>) }
@@ -122,6 +122,7 @@ impl App {
         let same = self.view.as_ref().is_some_and(|v| v.path == l.path);
         self.age = -1.0;
         let mut old = None;
+        self.keep_page();
         if let Some(mut v) = self.view.take() {
             if let Show::Image(i) = &mut v.show { old = i.leave() }
             if !same && !l.back { self.back.push(v.path.clone()); if self.back.len() > 100 { self.back.remove(0); } }
@@ -134,6 +135,9 @@ impl App {
         match r {
             Ok(mut v) => {
                 if let Show::Image(i) = &mut v.show { i.old = old }
+                if let Show::Pdf(d) = &mut v.show && let Some((_, n)) = self.set.pages.iter().find(|p| p.0 == l.path) && d.start(*n) {
+                    self.toast = Some((format!("Opened at page {}, where you stopped. Home goes to the first page.", n + 1), ctx.input(|i| i.time) + 5.0));
+                }
                 let dir = if v.kind == Kind::Folder { Some(l.path.as_path()) } else { l.path.parent() };
                 if let Some(d) = dir && !inside {
                     if d != self.dir { self.filter.clear() }
@@ -437,7 +441,7 @@ impl App {
                 let name = p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().into());
                 if ui.add(egui::Button::new(name).frame_when_inactive(false).truncate()).on_hover_text(p.display().to_string()).clicked() { open = Some(p.clone()) }
             }
-            if ui.add(egui::Button::new(RichText::new("Clear list").size(11.5).color(theme::dim(ui))).frame_when_inactive(false)).clicked() { self.set.recent.clear() }
+            if ui.add(egui::Button::new(RichText::new("Clear list").size(11.5).color(theme::dim(ui))).frame_when_inactive(false)).clicked() { self.set.recent.clear(); self.set.pages.clear() }
             if let Some(p) = open { self.open(&ctx, &p) }
         }));
     }
@@ -492,6 +496,14 @@ impl App {
             let Some(p) = self.view.as_ref().and_then(|v| v.path.parent()).map(|d| d.join(&u)) else { continue };
             if crate::fs::exists(&p) { self.open(ctx, &p) } else { self.say(ctx, format!("{u} was not found")) }
         }
+    }
+    /// Remembers the page of the PDF on the screen, but not of files out of archives, which are gone afterwards.
+    fn keep_page(&mut self) {
+        let Some(v) = &self.view else { return };
+        let Show::Pdf(d) = &v.show else { return };
+        if cfg!(target_arch = "wasm32") || v.path.starts_with(&self.temp) { return }
+        self.set.pages.retain(|p| p.0 != v.path);
+        if d.page > 0 { self.set.pages.insert(0, (v.path.clone(), d.page)); self.set.pages.truncate(100) }
     }
     fn save(&mut self) {
         if self.set == self.saved { return }
@@ -617,6 +629,7 @@ impl eframe::App for App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        self.keep_page();
         self.save();
         self.view = None;
         // Copies of archive items that were viewed.

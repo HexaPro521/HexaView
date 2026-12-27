@@ -21,7 +21,19 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
             let line = u > -0.1 && u < 0.5 && y < 0.05;
             line || (x < 0.12 && y < 0.12 && (i == 0 || x > 0.055 || y > 0.055))
         }),
+        // A page with a turned corner, and a signature on it.
+        "HexaPDF" => {
+            let page = p < 0.36 && q < 0.47 && u - v < 0.6;
+            let ink = (v - 0.2 - 0.07 * (u * 22.0).sin()).abs() < 0.035 && p < 0.23;
+            let text = (v + 0.2).abs() < 0.032 && u > -0.23 && u < 0.08 || (v + 0.06).abs() < 0.032 && p < 0.23;
+            page && !ink && !text
+        }
         // The buttons of a game controller.
+        // Two people, one in front of the other.
+        "HexaPlay" => {
+            let one = |x: f32| (u - x).hypot(v + 0.16) < 0.13 || ((u - x).hypot((v - 0.27) * 0.95) < 0.235 && v < 0.27);
+            one(-0.24) || one(0.24)
+        }
         "HexaGames" => {
             let (x, y) = ((u + 0.24).abs(), q);
             (x < 0.08 && y < 0.25) || (y < 0.08 && x < 0.25) || (u - 0.22).hypot(v - 0.14) < 0.115 || (u - 0.43).hypot(v + 0.12) < 0.115

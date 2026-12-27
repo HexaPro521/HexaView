@@ -37,6 +37,7 @@ The macOS app is not notarized by Apple: the first time, allow it under System S
 | Everything else | | Hex, with search and a value inspector |
 
 Find (Ctrl+F) works in text, tables and documents such as DOCX, PPTX and EPUB; matches there are shown in their plain text.
+A PDF opens again at the page where you stopped; *Clear list* on the start page forgets that too.
 F8 shows the pictures of a folder as a slideshow. The type is decided by content first and name second. Any file can also be shown as text or hex.
 The **...** menu can add HexaView to the "Open with" list on Windows and Linux; on macOS it is there once installed. Default apps are not changed.
 

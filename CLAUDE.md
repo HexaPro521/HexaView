@@ -1,7 +1,7 @@
 # HexaView
 
 HexaView is a viewer for every kind of file, for Windows, Linux, macOS and the browser, written in Rust with egui/eframe.
-It is one of thirteen Hexa apps that look and work alike. `README.md` says what it can do.
+It is one of the Hexa apps, which look and work alike. `README.md` says what it can do.
 
 ## Code
 - `doc.rs`: finds out what a file is and loads it in the background. `views.rs`, `text.rs`: one view per kind.

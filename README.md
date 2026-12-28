@@ -125,3 +125,9 @@ The look (colours, fonts, the gradient, icons) is shared too: change it in `Shar
 
 It works by touch on Android (the `.apk` of a release) and on iPhones and iPads (open the website and choose
 **Share > Add to Home Screen**).
+
+## Licence
+
+HexaView is free and open source under the [BSD Zero Clause License](LICENSE): use it, change it, share it or sell it, for any
+purpose. Naming the author is welcome, but not needed. Libraries and fonts by other people keep their own licences, which are
+in [THIRD-PARTY.txt](THIRD-PARTY.txt); pass that file on with the app.

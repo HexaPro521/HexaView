@@ -76,6 +76,12 @@ fn sign(app: &App, u: f32, v: f32) -> bool {
             let r = u.hypot(v);
             u * u + (q + 0.42).powi(2) < 0.72 * 0.72 && !(0.13..0.22).contains(&r)
         }
+        // The nib of a pen.
+        "HexaWrite" => {
+            let nib = v > -0.3 && v < 0.54 && p < 0.29 * ((0.54 - v) / 0.6).min(1.0);
+            let slit = p < 0.028 && v > 0.02 || u.hypot(v + 0.02) < 0.085;
+            (nib && !slit) || (p < 0.22 && v > -0.52 && v < -0.37)
+        }
         _ => false,
     }
 }

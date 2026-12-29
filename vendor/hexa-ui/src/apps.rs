@@ -50,10 +50,13 @@ pub const VIDEO: App = app("HexaVideo", "hexavideo", &["hexv"], [0xD09BFF, 0x6B2
 /// Only shows files.
 pub const VIEW: App = app("HexaView", "", &[], [0x35D9C2, 0x0F5F6E, 0x2DD4BF, 0x0C6E66]);
 
+/// Letters and reports.
+pub const WRITE: App = app("HexaWrite", "hexawrite", &[], [0xF2D3B3, 0x7A3E1D, 0xE8B48C, 0x7A3E1D]);
+
 /// Not built from this look, but HexaHub shows it next to the others.
 pub const AI: App = app("HexaAI", "", &[], [0x8FE3FF, 0x2446B8, 0x6AA8FF, 0x2446B8]);
 
-pub const ALL: [&App; 16] = [&CAD, &FORMS, &GAMES, &GRID, &HUB, &MUSIC, &NOTES, &PDF, &PHOTO, &PLAY, &SIM, &SLIDES, &TV, &TYPES, &VIDEO, &VIEW];
+pub const ALL: [&App; 17] = [&CAD, &FORMS, &GAMES, &GRID, &HUB, &MUSIC, &NOTES, &PDF, &PHOTO, &PLAY, &SIM, &SLIDES, &TV, &TYPES, &VIDEO, &VIEW, &WRITE];
 
 impl App {
     /// Whether an extension names the app's own kind of file, in its current or an earlier form.

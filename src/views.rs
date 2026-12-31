@@ -7,7 +7,7 @@ use image::RgbaImage;
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
-pub enum Act { Open(std::path::PathBuf), Extract(usize), ExtractAll, Unlock(String), Toast(String), Fullscreen }
+pub enum Act { Open(std::path::PathBuf), Extract(usize), ExtractAll, Unlock(String), Toast(String), Fullscreen, /** So many files on in the folder. */ Go(i32) }
 pub struct Env<'a> { pub find: &'a str, pub step: i32, pub set: &'a mut Settings, pub acts: Vec<Act>, pub thumbs: &'a mut Thumbs, /** How far the view has appeared, 0 to 1. */ pub new: f32, /** Where it comes from: 1 right, -1 left. */ pub side: f32 }
 
 pub mod icon {
@@ -30,7 +30,7 @@ pub fn glyph(s: &str, size: f32) -> RichText { RichText::new(s).font(FontId::new
 pub fn tool(ui: &mut Ui, on: bool, i: &str, name: &str) -> egui::Response { ui.add(egui::Button::new(glyph(i, 15.0)).selected(on).frame_when_inactive(on).min_size(vec2(30.0, 28.0))).on_hover_text(theme::keys(name)).accessible_name(theme::keys(name)) }
 fn color(img: &RgbaImage) -> ColorImage { ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img) }
 fn fit(size: Vec2, room: Vec2) -> f32 { (room.x / size.x).min(room.y / size.y) }
-fn hint(ui: &Ui, text: &str) { let r = ui.max_rect(); ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), theme::dim(ui)); }
+fn hint(ui: &Ui, text: &str) { let r = ui.max_rect(); let mut j = egui::text::LayoutJob::simple(text.into(), FontId::proportional(15.0), theme::dim(ui), (r.width() - 32.0).max(60.0)); j.halign = egui::Align::Center; let g = ui.painter().layout_job(j); ui.painter().galley(r.center() - vec2(0.0, g.size().y / 2.0), g, theme::dim(ui)); }
 
 // ---------------------------------------------------------------- thumbnails
 pub struct Thumbs { map: HashMap<std::path::PathBuf, Option<TextureHandle>>, ask: task::Queue<std::path::PathBuf>, got: mpsc::Receiver<(std::path::PathBuf, Option<ColorImage>)> }
@@ -110,10 +110,10 @@ impl Level {
 }
 /// The picture before this one, on its way out.
 pub struct Leaving(Level, Rect);
-pub struct ImageView { frames: Vec<doc::Frame>, frame: usize, next: f64, pub paused: bool, small: Vec<RgbaImage>, level: Option<(usize, Level)>, zoom: Option<f32>, off: Vec2, spot: Option<(u32, u32, [u8; 4])>, shown: f32, moving: bool, turn: f32, pic: Rect, pub old: Option<Leaving> }
+pub struct ImageView { frames: Vec<doc::Frame>, frame: usize, next: f64, pub paused: bool, small: Vec<RgbaImage>, level: Option<(usize, Level)>, zoom: Option<f32>, off: Vec2, /** How far a finger has pushed it to the side. */ pull: f32, spot: Option<(u32, u32, [u8; 4])>, shown: f32, moving: bool, turn: f32, pic: Rect, pub old: Option<Leaving> }
 impl ImageView {
     fn new(frames: Vec<doc::Frame>) -> Self {
-        let mut v = Self { frames, frame: 0, next: 0.0, paused: false, small: vec![], level: None, zoom: None, off: Vec2::ZERO, spot: None, shown: 1.0, moving: false, turn: 0.0, pic: Rect::ZERO, old: None };
+        let mut v = Self { frames, frame: 0, next: 0.0, paused: false, small: vec![], level: None, zoom: None, off: Vec2::ZERO, pull: 0.0, spot: None, shown: 1.0, moving: false, turn: 0.0, pic: Rect::ZERO, old: None };
         v.shrink();
         v
     }
@@ -190,13 +190,17 @@ impl ImageView {
         self.off += from - from * (z / old);
         self.shown = z;
         self.off += r.drag_delta();
+        // A whole picture can be pushed aside, to get to the next one.
+        if self.zoom.is_none() && r.dragged() { self.pull += r.drag_delta().x }
+        if r.drag_stopped() && self.zoom.is_none() && self.pull.abs() > 60.0 { env.acts.push(Act::Go(-self.pull.signum() as i32)) }
+        if !r.dragged() && self.pull != 0.0 { self.pull *= 1.0 - step; if self.pull.abs() < 0.5 { self.pull = 0.0 } ui.ctx().request_repaint() }
         let (w, h) = self.img().dimensions();
         let size = vec2(w as f32, h as f32) / ppp * z;
         let slack = ((size - rect.size()) / 2.0 + Vec2::splat(40.0)).max(Vec2::ZERO);
         self.off = if self.zoom.is_none() { if self.moving { self.off * (1.0 - step) } else { Vec2::ZERO } } else { vec2(if size.x <= rect.width() { 0.0 } else { self.off.x.clamp(-slack.x, slack.x) }, if size.y <= rect.height() { 0.0 } else { self.off.y.clamp(-slack.y, slack.y) }) };
         // Pictures come in from the side that they are on in the folder.
         let slide = vec2(env.side * 48.0, 0.0);
-        let pic = Rect::from_center_size(rect.center() + self.off, size).translate(slide * (1.0 - env.new));
+        let pic = Rect::from_center_size(rect.center() + self.off + vec2(self.pull, 0.0), size).translate(slide * (1.0 - env.new));
         self.pic = pic;
         if self.frames.len() > 1 && !self.paused {
             let now = ui.input(|i| i.time);

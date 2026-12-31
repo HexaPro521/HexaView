@@ -218,6 +218,22 @@ pub mod fs {
     impl Drop for File { fn drop(&mut self) { if let Some((v, _)) = self.new.take() { put(&self.path, Item { size: v.len() as u64, data: v.into(), whole: true, date: js_sys::Date::now(), ..Default::default() }) } } }
 }
 
+/// A canvas that is not on the page, for reading pictures back.
+pub fn canvas() -> Option<web_sys::CanvasRenderingContext2d> {
+    let c: web_sys::HtmlCanvasElement = web_sys::window()?.document()?.create_element("canvas").ok()?.dyn_into().ok()?;
+    let how = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&how, &"willReadFrequently".into(), &true.into());
+    c.get_context_with_context_options("2d", &how).ok()??.dyn_into().ok()
+}
+/// Whether the browser draws with WebGPU. If not, eframe draws with `glow`: wgpu's own WebGL
+/// drawing stays empty in Safari on the iPhone simulator.
+async fn webgpu() -> bool {
+    let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &k.into()).ok().filter(|v| v.is_truthy());
+    let Some(gpu) = get(&js_sys::global(), "navigator").and_then(|n| get(&n, "gpu")) else { return false };
+    let Some(ask) = get(&gpu, "requestAdapter").and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return false };
+    let Some(asked) = ask.call0(&gpu).ok().and_then(|p| p.dyn_into::<js_sys::Promise>().ok()) else { return false };
+    wasm_bindgen_futures::JsFuture::from(asked).await.is_ok_and(|a| a.is_truthy())
+}
 const CRASH: &str = "This file was too much for HexaView in the browser. Start again, or use the app for Windows, Linux or macOS.";
 pub fn start() {
     wasm_bindgen_futures::spawn_local(async {
@@ -227,7 +243,7 @@ pub fn start() {
         std::panic::set_hook(Box::new(move |i| { log(i); failed(CRASH) }));
         let canvas = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("app")).and_then(|e| e.dyn_into().ok()).expect("the page has a canvas");
         keys();
-        let options = eframe::WebOptions { wgpu_options: crate::gpu::options(), ..Default::default() };
+        let options = eframe::WebOptions { renderer: if webgpu().await { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow }, wgpu_options: crate::gpu::options(), ..Default::default() };
         match runner.start(canvas, options, Box::new(|cc| {
             crate::gpu::init(cc);
             listen(&cc.egui_ctx);

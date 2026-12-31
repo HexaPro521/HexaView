@@ -449,6 +449,7 @@ impl App {
         match a {
             Act::Open(p) => self.open(ctx, &p),
             Act::Toast(s) => self.say(ctx, s),
+            Act::Go(by) => self.go(ctx, by),
             Act::Fullscreen => self.full_screen(ctx),
             Act::Unlock(pw) => if let Some(p) = self.view.as_ref().map(|v| v.path.clone()) { self.load(ctx, &p, Mode::Auto, &pw, true) },
             Act::Extract(i) => if let Some(Show::Archive(a, ..)) = self.view.as_ref().map(|v| &v.show) {

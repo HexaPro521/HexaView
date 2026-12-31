@@ -40,6 +40,31 @@ fn slideshow_shows_every_picture_and_ends() {
     assert_eq!(view(&h).path, a);
     assert!(!h.state().is_loading());
 }
+#[test]
+fn pictures_can_be_swiped() {
+    let d = dir("swipe");
+    let a = put(&d, "a.png", png(60, 40));
+    let b = put(&d, "b.png", png(40, 60));
+    let mut h = app(Some(a.clone()));
+    let push = |h: &mut H, by: f32| {
+        let at = egui::pos2(700.0, 450.0);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        h.event(egui::Event::PointerMoved(at));
+        h.event(button(at, true));
+        h.run_steps(1);
+        for i in 1..=4 { h.event(egui::Event::PointerMoved(at + vec2(by * i as f32 / 4.0, 0.0))); h.run_steps(1) }
+        h.event(button(at + vec2(by, 0.0), false));
+        h.run_steps(3);
+        wait(h, |a| !a.is_loading());
+        h.run_steps(30);
+    };
+    push(&mut h, -30.0);
+    assert_eq!(view(&h).path, a, "a short push changes nothing");
+    push(&mut h, -200.0);
+    assert_eq!(view(&h).path, b);
+    push(&mut h, 200.0);
+    assert_eq!(view(&h).path, a);
+}
 fn png(w: u32, h: u32) -> Vec<u8> {
     let i = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 255 / w) as u8, (y * 255 / h) as u8, 140, if x > w / 2 && y > h / 2 { 120 } else { 255 }]));
     let mut b = std::io::Cursor::new(vec![]);

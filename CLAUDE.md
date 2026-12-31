@@ -26,3 +26,4 @@ It is one of the Hexa apps, which look and work alike. `README.md` says what it 
 - The `target` folder holds only build output.
 - The licence is 0BSD (`LICENSE`). After changing a library or font, run `python -X utf8 Shared/licence/make.py HexaView` in the
   `Software` folder, which renews `THIRD-PARTY.txt`.
+- On the web, the program draws with wgpu where there is WebGPU, and with `glow` (WebGL) otherwise. Never use wgpu's own WebGL: it stays empty in Safari on the iPhone simulator.

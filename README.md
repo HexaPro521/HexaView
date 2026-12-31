@@ -26,7 +26,7 @@ The macOS app is not notarized by Apple: the first time, allow it under System S
 
 | Kind | Formats | View |
 | --- | --- | --- |
-| Pictures | PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, TGA, QOI, HDR, EXR, DDS, SVG, PSD | Zoom, rotate, animation, EXIF, save a copy |
+| Pictures | PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, TGA, QOI, HDR, EXR, DDS, SVG, PSD | Zoom, rotate, swipe to the next one, animation, EXIF, save a copy |
 | Pictures through the system | HEIC, AVIF, JPEG XL, camera RAW | Windows: codecs from the Microsoft Store. macOS: built in. Linux: FFmpeg; RAW shows the camera's own preview |
 | Video and audio | MP4, MKV, MOV, WebM, AVI, MP3, FLAC, WAV, M4A, OGG... | Windows: whatever it has codecs for. Linux, macOS: FFmpeg |
 | Documents | PDF (also locked), DOCX, PPTX, ODT, ODP, EPUB, HTML, Markdown | PDF exactly; the others as a reading view |

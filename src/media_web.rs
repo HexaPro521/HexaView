@@ -35,16 +35,29 @@ fn meta(path: &Path) -> Option<(Vec<(String, String)>, Option<RgbaImage>)> {
 pub fn tags(path: &Path) -> Vec<(String, String)> { meta(path).map(|m| m.0).unwrap_or_default() }
 pub fn cover(path: &Path) -> Option<RgbaImage> { meta(path)?.1 }
 
-pub struct Player { el: web_sys::HtmlVideoElement, film: RefCell<Option<crate::gpu::Film>>, at: Cell<f64>, _changed: Closure<dyn FnMut()> }
+pub struct Player { el: web_sys::HtmlVideoElement, film: RefCell<Option<crate::gpu::Film>>, at: Cell<f64>, /** Only without WebGPU. */ canvas: Option<web_sys::CanvasRenderingContext2d>, _changed: Closure<dyn FnMut()> }
 impl Player {
     pub fn open(path: &Path, ctx: egui::Context, volume: f64) -> Result<Self, String> {
         let film = RefCell::new(crate::gpu::Film::new(&ctx));
         let changed = Closure::new(move || ctx.request_repaint());
         let el = web::film(&web::handle(path).ok_or("The file is gone.")?, &changed);
         el.set_volume(volume);
-        Ok(Self { el, film, at: Cell::new(-1.0), _changed: changed })
+        let canvas = if film.borrow().is_some() { None } else { web::canvas() };
+        Ok(Self { el, film, at: Cell::new(-1.0), canvas, _changed: changed })
     }
-    pub fn take_frame(&self) -> Option<ColorImage> { None }
+    /// The current picture, copied through a canvas. That is slower, so large ones get smaller.
+    pub fn take_frame(&self) -> Option<ColorImage> {
+        let c = self.canvas.as_ref()?;
+        let (w, h) = self.video_size();
+        if self.el.ready_state() < 2 || w == 0 || h == 0 || self.at.replace(self.el.current_time()) == self.el.current_time() { return None }
+        let k = (960.0 / w.max(h) as f64).min(1.0);
+        let (w, h) = ((w as f64 * k).round().max(1.0), (h as f64 * k).round().max(1.0));
+        let to = c.canvas()?;
+        if (to.width(), to.height()) != (w as u32, h as u32) { to.set_width(w as u32); to.set_height(h as u32) }
+        c.draw_image_with_html_video_element_and_dw_and_dh(&self.el, 0.0, 0.0, w, h).ok()?;
+        let d = c.get_image_data(0.0, 0.0, w, h).ok()?.data();
+        Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &d))
+    }
     /// The current picture of a video.
     pub fn picture(&self) -> Option<egui::TextureId> {
         let mut film = self.film.borrow_mut();

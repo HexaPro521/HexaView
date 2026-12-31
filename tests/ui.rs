@@ -1,6 +1,6 @@
 //! Runs the real application off-screen against generated files of every kind.
 //! Pictures of each view are left in target/tmp/shots.
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{self, Key, Modifiers, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use hexaview::{app::App, doc::{self, Mode}, theme::keys, views::{Show, View}};
 use std::io::Write;
@@ -378,12 +378,22 @@ fn sound_and_video() {
     let d = dir("media");
     let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data".to_vec();
     w.extend(32000u32.to_le_bytes());
-    w.extend([0; 32000]);
+    w.extend((0..16000i32).flat_map(|i| (((i as f32 * 0.3).sin() * 28000.0 * (i as f32 / 16000.0 * 9.4).sin()) as i16).to_le_bytes()));
     let n = w.len() as u32 - 8;
     w[4..8].copy_from_slice(&n.to_le_bytes());
     let mut h = app(Some(put(&d, "a.wav", w)));
     settle(&mut h);
     match ok(&h) { Show::Media(m) => { let p = m.player().expect("no player"); assert_eq!(p.error(), None); assert!((p.duration() - 2.0).abs() < 0.1, "{}", p.duration()); assert!(p.position() > 0.0) } _ => panic!() }
+    // The wave shows where it is loud, and a click goes there.
+    wait(&mut h, |a| matches!(&a.view.as_ref().unwrap().show, Show::Media(m) if m.wave.as_ref().unwrap().parts().between(1.9, 2.0).is_some()));
+    h.run_steps(2);
+    let r = h.get_by_label("Sound wave").rect();
+    match ok(&h) { Show::Media(m) if m.player().unwrap().playing() => m.player().unwrap().toggle(), _ => {} }
+    let q = pos2(r.left() + r.width() * 0.75, r.center().y);
+    h.hover_at(q);
+    h.step();
+    for pressed in [true, false] { h.event(egui::Event::PointerButton { pos: q, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }); h.step(); }
+    wait(&mut h, |a| matches!(&a.view.as_ref().unwrap().show, Show::Media(m) if (m.player().unwrap().position() - 1.5).abs() < 0.1));
     shot(&mut h, "audio");
     let v = d.join("v.mp4");
     let made = Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3", "-pix_fmt", "yuv420p"]).arg(&v).status();

@@ -38,6 +38,7 @@ The macOS app is not notarized by Apple: the first time, allow it under System S
 
 Find (Ctrl+F) works in text, tables and documents such as DOCX, PPTX and EPUB; matches there are shown in their plain text.
 A PDF opens again at the page where you stopped; *Clear list* on the start page forgets that too.
+Sound is shown as a wave; click it to go there.
 F8 shows the pictures of a folder as a slideshow. The type is decided by content first and name second. Any file can also be shown as text or hex.
 The **...** menu can add HexaView to the "Open with" list on Windows and Linux; on macOS it is there once installed. Default apps are not changed.
 
@@ -47,6 +48,7 @@ The same program, compiled to WebAssembly: <https://hexapro521.github.io/HexaVie
 Files are read by the page itself and never uploaded, and the site's security policy forbids the page to talk to any
 other server. It differs from the app in this:
 
+- Sound is shown without its wave.
 - Video, sound, HEIC, AVIF and JPEG XL: whatever the browser knows. RAW shows the camera's own preview.
 - Archives: ZIP, TAR and GZ only. "Unpack all" unpacks into the page (1 GB at most); **...** > Download saves an item.
 - Files above 1 GB cannot be opened, except video and sound. Work on large files stops the page for a moment.

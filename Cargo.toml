@@ -1,6 +1,6 @@
 [package]
 name = "hexaview"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "0BSD"
 description = "HexaView - one viewer for every kind of file"
@@ -32,6 +32,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 memmap2 = "0.9"
 rfd = "0.18"
+symphonia = { version = "0.6.1", features = ["mp3", "aac", "alac", "isomp4", "aiff"] }
 syntect = "5.3.0"
 two-face = "0.5.3"
 
@@ -55,7 +56,6 @@ windows = { version = "0.62.2", features = ["Foundation", "Foundation_Collection
 [target.'cfg(unix)'.dependencies]
 cpal = "0.18.2"
 libc = "0.2"
-symphonia = { version = "0.6.1", features = ["mp3", "aac", "alac", "isomp4", "aiff"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

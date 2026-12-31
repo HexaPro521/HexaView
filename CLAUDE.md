@@ -6,7 +6,8 @@ It is one of the Hexa apps, which look and work alike. `README.md` says what it 
 ## Code
 - `doc.rs`: finds out what a file is and loads it in the background. `views.rs`, `text.rs`: one view per kind.
 - `office.rs`, `archive.rs`, `mesh.rs`, `pdf.rs`, `raw.rs`: formats. `app.rs`: the window.
-- `win.rs`, `unix.rs`, `web.rs` have the same functions for each system, as do `media.rs`, `media_unix.rs`, `media_web.rs`.
+- `win.rs`, `unix.rs`, `web.rs` have the same functions for each system, as do `media.rs`, `media_unix.rs`, `media_web.rs`. `wave.rs` reads how loud a
+  sound is (not in the browser, where it would stop the page).
 
 ## Checks
 - Run `cargo test` before every commit and, after touching `#[cfg]` lines or web code, build the website.

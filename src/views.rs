@@ -482,7 +482,7 @@ impl PdfView {
 }
 
 // ---------------------------------------------------------------- sound and video
-pub struct MediaView { player: Result<Player, String>, video: bool, cover: Option<RgbaImage>, tex: Option<TextureHandle>, title: String, artist: String, rate: f64, looped: bool, moved: f64, started: bool, volume: f64 }
+pub struct MediaView { player: Result<Player, String>, video: bool, cover: Option<RgbaImage>, tex: Option<TextureHandle>, title: String, artist: String, rate: f64, looped: bool, moved: f64, started: bool, volume: f64, #[cfg(not(target_arch = "wasm32"))] pub wave: Option<crate::wave::Wave> }
 fn clock(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 impl MediaView {
     pub fn player(&self) -> Option<&Player> { self.player.as_ref().ok() }
@@ -541,13 +541,36 @@ impl MediaView {
             if let Some(t) = &self.tex { let (w, h) = p.video_size(); let s = if w > 0 { vec2(w as f32, h as f32) } else { t.resolution_vec2() }; ui.painter().image(t.id(), Rect::from_center_size(rect.center(), s * fit(s, rect.size())), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE); }
             if r.double_clicked() { env.acts.push(Act::Fullscreen) } else if r.clicked() { p.toggle() }
         } else {
-            let side = (rect.height() - 110.0).clamp(60.0, 300.0);
-            let art = Rect::from_center_size(rect.center() - vec2(0.0, 36.0), Vec2::splat(side));
+            // The wave gets room below the names, unless the window is very low.
+            #[cfg(not(target_arch = "wasm32"))]
+            let wave = self.wave.as_ref().map(|w| w.parts()).filter(|w| !w.high.is_empty() && rect.height() > 260.0);
+            #[cfg(not(target_arch = "wasm32"))]
+            let low = if wave.is_some() { 84.0 } else { 0.0 };
+            #[cfg(target_arch = "wasm32")]
+            let low = 0.0;
+            let side = (rect.height() - 110.0 - low).clamp(60.0, 300.0);
+            let art = Rect::from_center_size(rect.center() - vec2(0.0, 36.0 + low / 2.0), Vec2::splat(side));
             if let Some(t) = &self.tex { let s = t.resolution_vec2(); ui.painter().image(t.id(), Rect::from_center_size(art.center(), s * fit(s, art.size())), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE); }
             else { ui.painter().text(art.center(), egui::Align2::CENTER_CENTER, icon::of(Kind::Audio), FontId::new(side * 0.5, FontFamily::Name("icons".into())), theme::dim(ui)); }
             let at = pos2(rect.center().x, art.bottom() + 16.0);
             ui.painter().text(at, egui::Align2::CENTER_TOP, &self.title, FontId::proportional(20.0), ui.visuals().strong_text_color());
             ui.painter().text(at + vec2(0.0, 28.0), egui::Align2::CENTER_TOP, &self.artist, FontId::proportional(14.0), theme::dim(ui));
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(w) = wave && p.duration() > 0.0 {
+                let area = Rect::from_center_size(pos2(rect.center().x, at.y + 92.0), vec2((rect.width() - 32.0).min(640.0), 64.0));
+                let resp = ui.interact(area, ui.scope_id().with("wave"), Sense::click_and_drag());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Sound wave"));
+                if let Some(q) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) { p.seek(((q.x - area.left()) / area.width()).clamp(0.0, 1.0) as f64 * p.duration()) }
+                let (n, len) = ((area.width() / 4.0) as usize, p.duration());
+                let (played, rest) = (ui.visuals().hyperlink_color, theme::dim(ui).gamma_multiply(0.6));
+                for i in 0..n {
+                    let (a, b) = (i as f64 / n as f64 * len, (i + 1) as f64 / n as f64 * len);
+                    let Some(v) = w.between(a, b) else { break };
+                    let bar = Rect::from_center_size(pos2(area.left() + (i as f32 + 0.5) * 4.0, area.center().y), vec2(2.5, (v.min(1.0) * area.height()).max(2.0)));
+                    ui.painter().rect_filled(bar, 1.0, if a < p.position() { played } else { rest });
+                }
+                if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand) }
+            }
         }
     }
 }
@@ -716,7 +739,7 @@ impl View {
             Body::Tables(t) => { let g = t.iter().map(|_| Grid::default()).collect(); Show::Tables(t, 0, g) }
             Body::Pdf(p) => Show::Pdf(PdfView::new(p, ctx)),
             Body::PdfLocked => Show::Locked(String::new()),
-            Body::Media { video, cover } => Show::Media(MediaView { player: Player::open(&d.path, ctx.clone(), volume), video, cover, tex: None, title, artist, rate: 1.0, looped: false, moved: 0.0, started: false, volume }),
+            Body::Media { video, cover } => Show::Media(MediaView { player: Player::open(&d.path, ctx.clone(), volume), #[cfg(not(target_arch = "wasm32"))] wave: (!video).then(|| { let c = ctx.clone(); crate::wave::Wave::new(&d.path, move || c.request_repaint()) }), video, cover, tex: None, title, artist, rate: 1.0, looped: false, moved: 0.0, started: false, volume }),
             Body::Archive(a) => { let rows = a.entries.iter().map(|e| vec![e.name.clone(), if e.dir { String::new() } else { doc::group(e.size) }, e.date.clone(), if e.dir { "Folder".into() } else if e.locked { "Locked".into() } else { doc::by_name(std::path::Path::new(&e.name)).label().into() }]).collect(); Show::Archive(a, rows, Grid::default()) }
             Body::Font { data, sample } => { let name = format!("preview{id}"); Show::Font(FontView { family: FontFamily::Name(name.as_str().into()), name, data: Some(data), sample, text: "Sphinx of black quartz, judge my vow".into(), size: 56.0 }) }
             Body::Program { icon, sections } => { let g = sections.iter().map(|_| Grid::default()).collect(); Show::Program(icon, None, sections, 0, g) }

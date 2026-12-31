@@ -24,6 +24,8 @@ pub mod task;
 pub mod text;
 pub mod theme;
 pub mod views;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wave;
 #[cfg(windows)]
 #[path = "win.rs"]
 pub mod sys;
